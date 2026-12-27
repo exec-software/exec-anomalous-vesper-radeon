@@ -39,3 +39,13 @@ failure. The Linux collector is excluded from this path.
 
 PCI field definitions can be checked against the
 [Linux PCI register header](https://github.com/torvalds/linux/blob/master/include/uapi/linux/pci_regs.h).
+
+## Verification
+
+With the host SDK configured as in the [readme](../../readme.md),
+run `./scripts/amd-display.sh smoke` for the synthetic cases. On the
+reference machine, `./scripts/amd-display.sh probe` also checks the
+Linux observation. In the Anomalous guest, `make uniscreen-smoke`
+compares the kernel event and the displayed adapter name with one and
+two VGA devices. The second boot must report an ambiguous adapter and
+keep the inherited framebuffer.
