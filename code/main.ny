@@ -1,9 +1,9 @@
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
-module vesper_host
+module vesper_radeon_host
 
-import host_evidence
+import vesper.radeon.host_evidence
 
 fn main() -> i32
-  return run_observation()
+  return exec_anomalous_vesper_radeon_host_run()
 end fn

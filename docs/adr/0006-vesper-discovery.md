@@ -2,13 +2,13 @@
 
 Accepted on 2026-12-27.
 
-Anomalous driver repositories use `exec-anomalous-familiar-<project>`.
-The first AMD display familiar is **Vesper**. It can be built and checked
+Anomalous driver repositories use `exec-anomalous-vesper-<project>`.
+The first project in this area is **Radeon**, the AMD display driver. It can be built and checked
 independently of the compositor and the kernel.
 
 ## Boundary
 
-The private `vesper.probe` function takes five nonnegative 32-bit values
+The private `exec_anomalous_vesper_radeon_probe` function takes five nonnegative 32-bit values
 in Ny `i64` arguments and one observation state. Inputs use PCI dwords.
 
 | Offset | Meaning | Required bits |

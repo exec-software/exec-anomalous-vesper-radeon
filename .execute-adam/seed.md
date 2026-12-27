@@ -1,4 +1,4 @@
-# Vesper developer notes
+# Vesper Radeon developer notes
 
 Read the [driver overview](../readme.md), [decision record](../docs/adr/0006-vesper-discovery.md)
 and [roadmap](../docs/roadmap.md) first. Keep the portable classifier free

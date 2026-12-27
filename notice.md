@@ -1,6 +1,6 @@
 # Notice
 
-Vesper and the Execute Starter Kit (Djinn)
+Vesper Radeon and the Execute Starter Kit (Djinn)
 
 Copyright MMVIII - MMXXVI Execute Software.  All rights reserved.
 

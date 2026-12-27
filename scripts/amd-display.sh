@@ -7,7 +7,7 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 
-die() { printf 'Vesper host probe failed: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Vesper Radeon host probe failed: %s\n' "$*" >&2; exit 1; }
 [[ $# == 1 ]] || die 'expected probe, pci-words or smoke'
 case "$1" in probe|pci-words|smoke) ;; *) die 'expected probe, pci-words or smoke' ;; esac
 
@@ -18,7 +18,7 @@ sdk=${NIL_SDK:-"$root/.execute/djinn-runtime/nil-sdk/bin"}
 source_file=$root/code/main.ny
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-host.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
-"$sdk/nilcompiler" --quiet --no-bundle -I "$sdk/nilstd" -o "$work/evidence.nil" "$source_file" "$root/code/host_evidence.ny" "$root/code/vesper.ny"
+"$sdk/nilcompiler" --quiet --no-bundle -I "$sdk/nilstd" -o "$work/evidence.nil" "$source_file" "$root/code/vesper/radeon/host_evidence.ny" "$root/code/vesper/radeon.ny"
 vm=("$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$work/evidence.nil" --)
 if [[ $1 == smoke ]]; then
     "${vm[@]}" smoke
