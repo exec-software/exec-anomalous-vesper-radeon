@@ -6,6 +6,16 @@
 - A Linux evidence collector and deterministic hardware-independent tests.
 - Separate outcomes for a virtual display, an AMD family match, the
   reference board, disabled memory decode and ambiguous observations.
+- [Hosted Uniscreen composition](adr/0008-render-uniscreen-on-a-hosted-radeon.md)
+  with a Radeon compute path, an explicit Mesa reference, and full-frame
+  comparisons against the guest CPU rasterizer.
+
+## Before native GPU rendering
+
+Prove isolated resource allocation and revocation, a bounded submission
+queue, completion and timeout recovery on dedicated hardware. Reuse the
+hosted comparison scenes for native readback. Preserve CPU presentation
+until recovery and device withdrawal have both been demonstrated.
 
 ## Before the first display handoff
 
@@ -16,7 +26,7 @@
 3. Validate connector state, timing and a test-only plane description.
    Prove a bounded flip and rollback before taking over a visible output.
 
-Rendering acceleration and compute require separate qualification.
+The hosted renderer leaves all three native handoff steps open.
 
 See [ADR 0006](adr/0006-vesper-discovery.md) and the
 [upstream kit roadmap](https://github.com/exec-software/exec/blob/610ead39ee131492a4c01c27546c0d43852876f5/docs/roadmap.md).
