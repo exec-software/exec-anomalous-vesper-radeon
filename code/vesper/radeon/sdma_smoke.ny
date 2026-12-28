@@ -1,0 +1,100 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+# Strict VM fixtures with no hardware imports. A nonzero exit identifies
+# the failed assertion even on a host without an AMD device.
+module vesper.radeon.sdma_smoke
+
+import vesper.radeon
+import vesper.radeon.sdma
+
+fn exec_anomalous_vesper_radeon_sdma_test_profile() -> i64
+  let board = exec_anomalous_vesper_radeon_probe(0x15861002, 2, 0x038000d1, 0, 0x8d01103c, 1)
+  let ip = 0x060101
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, 32) != 1 then return 1 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 0xffffffff, 4096, 4) != 1 then return 2 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(exec_anomalous_vesper_radeon_amd_family, ip, 1, 256, 32) != 0 then return 3 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, 0x060100, 1, 256, 32) != 0 then return 4 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 0, 256, 32) != 0 then return 5 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 2, 256, 32) != 0 then return 6 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, -1, 256, 32) != 0 then return 7 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 0x100000001, 256, 32) != 0 then return 8 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 0, 32) != 0 then return 9 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, 0) != 0 then return 10 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 8192, 32) != 0 then return 11 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, 64) != 0 then return 12 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 3, 32) != 0 then return 13 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, 12) != 0 then return 14 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, -1, 32) != 0 then return 15 end if
+  if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, -1) != 0 then return 16 end if
+  return 0
+end fn
+
+fn exec_anomalous_vesper_radeon_sdma_test_words() -> i64
+  let src = 0x1234fffff000
+  let dst = 0x4321aa000000
+  let ib = 0x1000
+  let frame = 3145728
+  if exec_anomalous_vesper_radeon_sdma_word(-1, src, dst, frame, ib) != -1 then return 20 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, frame, ib) != 1 then return 21 end if
+  if exec_anomalous_vesper_radeon_sdma_word(1, src, dst, frame, ib) != 0x2fffff then return 22 end if
+  if exec_anomalous_vesper_radeon_sdma_word(2, src, dst, frame, ib) != 0 then return 23 end if
+  if exec_anomalous_vesper_radeon_sdma_word(3, src, dst, frame, ib) != 0xfffff000 then return 24 end if
+  if exec_anomalous_vesper_radeon_sdma_word(4, src, dst, frame, ib) != 0x1234 then return 25 end if
+  if exec_anomalous_vesper_radeon_sdma_word(5, src, dst, frame, ib) != 0xaa000000 then return 26 end if
+  if exec_anomalous_vesper_radeon_sdma_word(6, src, dst, frame, ib) != 0x4321 then return 27 end if
+  if exec_anomalous_vesper_radeon_sdma_word(7, src, dst, frame, ib) != 0 then return 28 end if
+  if exec_anomalous_vesper_radeon_sdma_word(8, src, dst, frame, ib) != -1 then return 29 end if
+  if exec_anomalous_vesper_radeon_sdma_word(1, src, dst, 4096, ib) != 4095 then return 30 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, 0, ib) != -1 then return 31 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, -4096, ib) != -1 then return 32 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, 4095, ib) != -1 then return 33 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, 8192, ib) != -1 then return 34 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, frame + 1, ib) != -1 then return 35 end if
+  return 0
+end fn
+
+fn exec_anomalous_vesper_radeon_sdma_test_ranges() -> i64
+  let page = 4096
+  let frame = 3145728
+  let limit = 0x1000000000000
+  let src = page
+  let dst = page + frame
+  let ib = dst + frame
+  # Adjacent intervals, including the very last page, must remain valid.
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, frame, ib) != 1 then return 40 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, dst, src, frame, ib) != 1 then return 41 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, limit - frame, frame, ib) != 1 then return 42 end if
+  if exec_anomalous_vesper_radeon_sdma_word(0, src, dst, frame, limit - page) != 1 then return 43 end if
+  if exec_anomalous_vesper_radeon_sdma_word(4, limit - page, dst, page, ib) != 65535 then return 44 end if
+  let mut i: i64 = 0
+  while i < 8 do
+    # Reject invalid tuples even for the constant header and padding words.
+    if exec_anomalous_vesper_radeon_sdma_word(i, 0, dst, frame, ib) != -1 then return 45 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, 0, frame, ib) != -1 then return 46 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, frame, 0) != -1 then return 47 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src + 1, dst, page, ib) != -1 then return 48 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst - 1, page, ib) != -1 then return 49 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, page, ib + 1) != -1 then return 50 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, src, page, ib) != -1 then return 51 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst - page, frame, ib) != -1 then return 52 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, dst - page, src, frame, ib) != -1 then return 53 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, frame, dst - page) != -1 then return 54 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, frame, ib - page) != -1 then return 55 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, frame, dst) != -1 then return 56 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, limit - frame + page, dst, frame, ib) != -1 then return 57 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, limit - page, frame, ib) != -1 then return 58 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, src, dst, frame, limit) != -1 then return 59 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, -4096, dst, frame, ib) != -1 then return 60 end if
+    if exec_anomalous_vesper_radeon_sdma_word(i, 0x7ffffffffffff000, dst, frame, ib) != -1 then return 61 end if
+    i = i + 1
+  end while
+  return 0
+end fn
+
+fn main() -> i64
+  let profile = exec_anomalous_vesper_radeon_sdma_test_profile()
+  if profile != 0 then return profile end if
+  let words = exec_anomalous_vesper_radeon_sdma_test_words()
+  if words != 0 then return words end if
+  return exec_anomalous_vesper_radeon_sdma_test_ranges()
+end fn

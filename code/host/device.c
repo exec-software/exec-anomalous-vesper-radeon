@@ -11,6 +11,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef VESPER_SDMA
+#include "sdma.h"
+#include <stdlib.h>
+#include <unistd.h>
+// libepoxy may predate EGL_EXT_device_drm_render_node.
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
+#endif
+
 enum {
     width = 1024, height = 768, frame_bytes = width * height * sizeof(uint32_t),
     tile_count_max = 64 * 48, command_count_max = 1792, mask_count_max = command_count_max * 104 * 144,
@@ -129,6 +139,9 @@ void exec_anomalous_vesper_radeon_close(void) {
         }
         eglTerminate(device.display);
     }
+#ifdef VESPER_SDMA
+    exec_anomalous_vesper_radeon_sdma_close();
+#endif
     if (device.restore_cursor) SDL_ShowCursor(SDL_ENABLE);
     if (device.window_context) SDL_GL_DeleteContext(device.window_context);
     if (device.window) SDL_DestroyWindow(device.window);
@@ -150,9 +163,75 @@ static void radeon_gradient_tables(const uint32_t *roots) {
     glNamedBufferStorage(device.buffer[roots_slot], sizeof(tables), tables, 0);
 }
 
+#ifdef VESPER_SDMA
+static int radeon_sdma_output(void) {
+    EGLAttrib handle = 0;
+    if (!epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_device_query") ||
+        !epoxy_has_gl_extension("GL_EXT_memory_object_fd") ||
+        !epoxy_has_gl_extension("GL_EXT_memory_object") ||
+        !eglQueryDisplayAttribEXT(device.display, EGL_DEVICE_EXT, &handle) || !handle) return 0;
+    const char *node = eglQueryDeviceStringEXT((EGLDeviceEXT)handle, EGL_DRM_RENDER_NODE_FILE_EXT);
+    int fd = exec_anomalous_vesper_radeon_sdma_open(node, frame_bytes);
+    if (fd < 0) return 0;
+    GLuint memory = 0;
+    glCreateMemoryObjectsEXT(1, &memory);
+    if (!memory || !radeon_gl_ok("create external storage")) {
+        close(fd);
+        return 0;
+    }
+    glImportMemoryFdEXT(memory, frame_bytes, GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
+    if (!radeon_gl_ok("import SDMA source")) {
+        close(fd);
+        glDeleteMemoryObjectsEXT(1, &memory);
+        return 0;
+    }
+    // GL has consumed the fd. The immutable buffer retains the storage.
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, device.buffer[output_slot]);
+    glBufferStorageMemEXT(GL_SHADER_STORAGE_BUFFER, frame_bytes, memory, 0);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    glDeleteMemoryObjectsEXT(1, &memory);
+    return radeon_gl_ok("bind SDMA source");
+}
+
+static int radeon_sdma_readback(uint32_t *pixels) {
+    // Complete the producer before SDMA reads the exported linear buffer.
+    // The host submits only one scene at a time and waits before reusing it.
+    glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    GLsync done = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!done) return 0;
+    GLenum state = glClientWaitSync(done, GL_SYNC_FLUSH_COMMANDS_BIT, UINT64_C(250000000));
+    glDeleteSync(done);
+    if ((state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) ||
+        !radeon_gl_ok("wait for compute")) return 0;
+    return exec_anomalous_vesper_radeon_sdma_copy(pixels, frame_bytes);
+}
+
+// Never advertise an unproven output binding. Two different full-buffer
+// clears also catch stale reuse of the previous destination.
+static int radeon_sdma_check(void) {
+    uint32_t *pixels = malloc(frame_bytes);
+    if (!pixels) return 0;
+    int valid = 1;
+    for (unsigned pass = 0; valid && pass < 2; ++pass) {
+        uint32_t marker = pass ? 0xcade103c : 0x4106da7b;
+        glClearNamedBufferData(device.buffer[output_slot], GL_R32UI, GL_RED_INTEGER,
+                               GL_UNSIGNED_INT, &marker);
+        valid = radeon_sdma_readback(pixels);
+        for (unsigned i = 0; valid && i < width * height; ++i)
+            valid = pixels[i] == marker;
+    }
+    free(pixels);
+    if (valid) fprintf(stderr, "Vesper SDMA 6.1.1 ready, two full copies verified\n");
+    return valid;
+}
+#endif
+
 // A successful open reports 1 for Radeon, 2 for explicit software comparison.
 int exec_anomalous_vesper_radeon_open(const char *paint_source, const char *blur_source,
                                       const uint32_t *roots, int window, int allow_software) {
+#ifdef VESPER_SDMA
+    if (window || allow_software) return 0;
+#endif
     if (device.ready || !paint_source || !blur_source || !roots) return 0;
     if (window ? !radeon_context_window() : !radeon_context_headless()) {
         if (window) fprintf(stderr, "Vesper Radeon SDL failed (%s)\n", SDL_GetError());
@@ -168,7 +247,11 @@ int exec_anomalous_vesper_radeon_open(const char *paint_source, const char *blur
 
     glCreateBuffers(buffer_count, device.buffer);
     radeon_gradient_tables(roots);
+#ifdef VESPER_SDMA
+    if (!radeon_sdma_output() || !radeon_sdma_check()) goto fail;
+#else
     glNamedBufferStorage(device.buffer[output_slot], frame_bytes, NULL, 0);
+#endif
     glNamedBufferStorage(device.buffer[backdrop_slot], frame_bytes, NULL, 0);
     glNamedBufferStorage(device.buffer[horizontal_slot], frame_bytes / 2, NULL, 0);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, roots_slot, device.buffer[roots_slot]);
@@ -264,7 +347,11 @@ int exec_anomalous_vesper_radeon_draw(const uint32_t *commands, size_t command_c
     }
     radeon_paint(blur, 25);
     glMemoryBarrier(GL_PIXEL_BUFFER_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+#ifdef VESPER_SDMA
+    if (!radeon_sdma_readback(readback)) return 0;
+#else
     if (readback) glGetNamedBufferSubData(device.buffer[output_slot], 0, frame_bytes, readback);
+#endif
     if (!radeon_gl_ok("composition")) return 0;
     return !device.window || radeon_present();
 }

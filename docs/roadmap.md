@@ -12,6 +12,8 @@
 - [Queued QEMU scenes](adr/0009-render-queued-uniscreen-scenes.md) from
   the booted desktop. A size-sealed Linux transport returns RGB8 to the
   guest, which can retire the queue and keep presenting through the CPU.
+- [SDMA 6.1.1 readback](adr/0010-submit-radeon-sdma-copies.md) on the 8060S
+  using a freestanding Ny packet and Linux-managed GPU resources.
 
 ## Before native GPU rendering
 
@@ -35,3 +37,11 @@ Native qualification still requires real device isolation and recovery.
 
 See [ADR 0006](adr/0006-vesper-discovery.md) and the
 [upstream kit roadmap](https://github.com/exec-software/exec/blob/610ead39ee131492a4c01c27546c0d43852876f5/docs/roadmap.md).
+
+## SDK compatibility
+
+The pinned freestanding SDK can build the packet policy today. Compiling
+Ny logical expressions also exposed a missing checked Boolean helper.
+The [runtime repair](https://github.com/exec-software/exec-nilf-runtime-freestanding/pull/1)
+includes a high-address link test. Repeat the symbol and policy checks
+when the assembled OS adopts that runtime.

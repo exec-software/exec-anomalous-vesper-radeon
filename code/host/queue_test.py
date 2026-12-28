@@ -84,6 +84,23 @@ class Queue(unittest.TestCase):
                 self.fail(f"timed out waiting for {value} at {offset}")
             time.sleep(0.001)
 
+    @unittest.skipUnless(mode == "sdma-smoke", "dedicated SDMA host only")
+    def test_sdma_lifetime(self):
+        with self.online() as (process, fd):
+            for index in range(1, 5):
+                value = bytes([index, 101, 255-index])
+                command = struct.pack("<4h3sB", 0, 0, 1024, 768, value, 0)
+                submit(fd, index, command)
+                self.await_word(process, fd, 20, index)
+                self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
+                self.assertTrue(os.pread(fd, 1024 * 768 * 3, frame) == value * (1024 * 768))
+            process.terminate()
+            _, err = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, err)
+            self.assertIn(b"Vesper SDMA 6.1.1 ready, two full copies verified", err)
+            self.assertIn(b"Vesper SDMA completed 6 copies", err)
+            self.assertIn(b"Vesper SDMA teardown complete", err)
+
     def test_scanout(self):
         with self.online() as (process, fd):
             top = struct.pack("<4h3sB", 0, 0, 1024, 1, b"RGB", 0)
