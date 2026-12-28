@@ -129,8 +129,10 @@ Run these commands from the assembled OS root.
 ./djinn run -- uniscreen-sdma-run
 ```
 
-Look for two verified full copies before guest startup. The launcher
-refuses unsupported hardware. A failed submission during a session retires
+The smoke target first checks recovery in a separate test renderer.
+Its expected fence error must be followed by five matching CPU scanouts.
+The ordinary renderer then verifies two full copies before guest startup.
+The launcher refuses unsupported hardware. A failed submission during a session retires
 the renderer and the guest recovers through the standard queue deadline.
 
 ## Integrate with Anomalous

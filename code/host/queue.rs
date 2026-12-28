@@ -151,7 +151,7 @@ impl compositor {
             return Err("scene exceeds work budget");
         }
         if !renderer::draw(&self.packet, Some(&mut self.pixels)) {
-            return Err("GL submission failed");
+            return Err("scene composition or readback failed");
         }
         for (&pixel, dst) in self.pixels.iter().zip(self.rgb.chunks_exact_mut(3)) {
             dst.copy_from_slice(&pixel.to_le_bytes()[..3]);

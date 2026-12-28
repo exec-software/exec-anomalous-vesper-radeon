@@ -74,3 +74,13 @@ clean teardown. Repeat with software GL forced and require startup refusal.
 - [libdrm 2.4.125](https://dri.freedesktop.org/libdrm/libdrm-2.4.125.tar.xz),
   AMDGPU buffer, VA and command submission interfaces.
 - Khronos [external object descriptor ownership](https://github.com/KhronosGroup/OpenGL-Registry/blob/main/extensions/EXT/EXT_external_objects_fd.txt#L111-L124).
+
+## Reproducing an uncertain completion
+
+The SDMA smoke target additionally links a separate test executable that
+waits for the real fence, then withholds its completion from the adapter
+on the second guest scene. The production executable has no fault switch.
+A passing run must observe the injected event, an explicit refusal, the
+previous RGB payload unchanged, renderer exit, and five full scanouts
+matching a CPU-only boot. This checks the response to uncertainty without
+resetting the GPU or leaving work in flight deliberately.

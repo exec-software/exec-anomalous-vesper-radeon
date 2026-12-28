@@ -57,9 +57,19 @@ for source in device "$module"; do
     cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/$source.c" -o "$work/$source.o"
 done
 if [[ $module == queue ]]; then
-    rustc "${flags[@]}" "$host/queue.rs" --extern "raster=$work/libraster.rlib" \
-        -Clink-arg="$work/device.o" -Clink-arg="$work/queue.o" "${extra[@]}" "${libs[@]/#/-Clink-arg=}" \
-        -o "$work/queue-host"
+    build_queue_renderer() {
+        rustc "${flags[@]}" "$host/queue.rs" --extern "raster=$work/libraster.rlib" \
+            -Clink-arg="$work/device.o" -Clink-arg="$work/queue.o" "${extra[@]}" \
+            "${libs[@]/#/-Clink-arg=}" "$@"
+    }
+    build_queue_renderer -o "$work/queue-host"
+    if [[ $1 == sdma-smoke ]]; then
+        cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma_fence_test.c" -o "$work/fence.o"
+        build_queue_renderer -Clink-arg="$work/fence.o" -Clink-arg=-Wl,--wrap=amdgpu_cs_query_fence_status \
+            -o "$work/queue-fence-test"
+        python3 -B "$host/sdma_recovery.py" "$work/queue-fence-test" 2>&1 | tee "$work/fence.log"
+        grep -Fxq 'Vesper test withheld the fourth completed SDMA fence' "$work/fence.log"
+    fi
     if [[ $mode != queue-run ]]; then
         python3 -B "$host/queue_test.py" "${1#queue-}" "$work/queue-host"
     fi

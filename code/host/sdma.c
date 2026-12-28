@@ -212,15 +212,24 @@ int exec_anomalous_vesper_radeon_sdma_copy(uint32_t *pixels, uint32_t bytes) {
         .number_of_ibs = 1, .ibs = &ib,
     };
     sdma.pending = 1;
-    if (amdgpu_cs_submit(sdma.context, 0, &request, 1) || request.seq_no <= sdma.last) return 0;
+    if (amdgpu_cs_submit(sdma.context, 0, &request, 1) || request.seq_no <= sdma.last) {
+        fprintf(stderr, "Vesper SDMA submission failed or returned a stale sequence\n");
+        return 0;
+    }
     struct amdgpu_cs_fence fence = {
         .context = sdma.context, .ip_type = request.ip_type, .ip_instance = request.ip_instance,
         .ring = request.ring, .fence = request.seq_no,
     };
     uint32_t complete = 0;
     uint64_t reset = 0;
-    if (amdgpu_cs_query_fence_status(&fence, UINT64_C(250000000), 0, &complete) || !complete ||
-        amdgpu_cs_query_reset_state2(sdma.context, &reset) || reset) return 0;
+    if (amdgpu_cs_query_fence_status(&fence, UINT64_C(250000000), 0, &complete) || !complete) {
+        fprintf(stderr, "Vesper SDMA fence failed or timed out\n");
+        return 0;
+    }
+    if (amdgpu_cs_query_reset_state2(sdma.context, &reset) || reset) {
+        fprintf(stderr, "Vesper SDMA could not confirm an intact context\n");
+        return 0;
+    }
     sdma.pending = 0;
     sdma.last = request.seq_no;
     ++sdma.copies;
