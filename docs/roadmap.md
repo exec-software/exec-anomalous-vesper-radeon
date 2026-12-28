@@ -9,6 +9,9 @@
 - [Hosted Uniscreen composition](adr/0008-render-uniscreen-on-a-hosted-radeon.md)
   with a Radeon compute path, an explicit Mesa reference, and full-frame
   comparisons against the guest CPU rasterizer.
+- [Queued QEMU scenes](adr/0009-render-queued-uniscreen-scenes.md) from
+  the booted desktop. A size-sealed Linux transport returns RGB8 to the
+  guest, which can retire the queue and keep presenting through the CPU.
 
 ## Before native GPU rendering
 
@@ -26,7 +29,9 @@ until recovery and device withdrawal have both been demonstrated.
 3. Validate connector state, timing and a test-only plane description.
    Prove a bounded flip and rollback before taking over a visible output.
 
-The hosted renderer leaves all three native handoff steps open.
+Both Linux transports leave all three native handoff steps open. The
+QEMU queue exercises deadlines and stale completions on a virtual device.
+Native qualification still requires real device isolation and recovery.
 
 See [ADR 0006](adr/0006-vesper-discovery.md) and the
 [upstream kit roadmap](https://github.com/exec-software/exec/blob/610ead39ee131492a4c01c27546c0d43852876f5/docs/roadmap.md).

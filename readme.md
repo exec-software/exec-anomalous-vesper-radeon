@@ -3,12 +3,14 @@
 Radeon is the AMD display driver in the Vesper family for [Anomalous](https://github.com/exec-software/exec-anomalous).
 Driver repositories use `exec-anomalous-vesper-<project>`. The first target is the integrated
 Radeon 8060S. This pre-alpha provides native **device discovery** and
-a **hosted GPU compositor** for the Uniscreen desktop on Linux.
+a **hosted GPU compositor** for the Uniscreen desktop. On Linux, it can
+render either the linked desktop or a live scene from Anomalous in QEMU.
 
 The [freestanding Ny classifier](code/vesper/radeon.ny) accepts a bounded PCI
 observation from the kernel. A QEMU guest can identify its virtual display
-even on a host with a Radeon. Oculus composes the scene on the CPU. Firmware
-scanout continues through the framebuffer handed over by Threshold.
+even on a host with a Radeon. CPU composition remains the default in
+Anomalous. The guest continues to use the framebuffer handed over by
+Threshold for scanout, including when the host renders its scene.
 
 The native driver has no port, MMIO, DMA, firmware or display-control access.
 Device discovery alone gives no evidence of rendering or display ownership.
@@ -76,6 +78,33 @@ run `LIBGL_ALWAYS_SOFTWARE=1 ./djinn run -- uniscreen-radeon-smoke`.
 It must fail instead of reporting hardware success.
 [ADR 0008](docs/adr/0008-render-uniscreen-on-a-hosted-radeon.md) describes
 the host boundary and command encoding.
+
+## Render a booted Uniscreen guest
+
+Use the same Linux requirements, Python 3 with memfd support and x86-64
+QEMU with Q35 and ivshmem-plain. Install the GTK display backend to run
+interactively. Run the following in the assembled Anomalous root.
+
+```sh
+./djinn run -- uniscreen-queue-smoke
+./djinn run -- uniscreen-queue-run
+./djinn run -- uniscreen-queue-reference
+```
+
+The first two targets require a Radeon. The last requests software Mesa.
+The separate `uniscreen-queue-image` target builds the guest image alone.
+Without a matching renderer the guest keeps its CPU path.
+
+Input and desktop state live in QEMU. The kernel submits a scene over a
+private, size-sealed 4 MiB shared region. The Linux renderer returns
+1024 × 768 RGB8 pixels to the guest. The host retains the physical GPU
+and the guest retains its virtual display. Close the QEMU window to stop.
+
+Both headless targets check startup and refusals, compare each result with
+the CPU rasterizer, then check QEMU scanout and recovery from a paused
+renderer. The interactive target omits the CPU comparison. See
+[ADR 0009](docs/adr/0009-render-queued-uniscreen-scenes.md) for the wire
+format, work limits and withdrawal behavior.
 
 ## Integrate with Anomalous
 

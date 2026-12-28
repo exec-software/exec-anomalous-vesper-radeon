@@ -5,36 +5,19 @@
 //! The private imports mirror workspace-service. No graphics library or
 //! hosted transport enters the guest image.
 #![allow(non_camel_case_types, non_upper_case_globals)]
+mod renderer;
 mod scene;
 mod verify;
 
 use raster::{capacity, composition, primitive};
-use std::{cell::RefCell, ffi::c_char, ptr};
+use std::cell::RefCell;
 
 unsafe extern "C" {
     fn nyrt_heap_init(base: *mut u8, size: u64);
     fn __ny_entry() -> i32;
     static exec_anomalous_vesper_radeon_strings_start: u8;
     static exec_anomalous_vesper_radeon_strings_end: u8;
-    fn exec_anomalous_vesper_radeon_open(
-        paint: *const c_char,
-        blur: *const c_char,
-        roots: *const u32,
-        window: i32,
-        software: i32,
-    ) -> i32;
-    fn exec_anomalous_vesper_radeon_draw(
-        commands: *const u32,
-        count: usize,
-        tiles: *const u32,
-        tile_words: usize,
-        masks: *const u32,
-        mask_words: usize,
-        blur: u32,
-        readback: *mut u32,
-    ) -> i32;
     fn exec_anomalous_vesper_radeon_input(wakes: i32) -> i64;
-    fn exec_anomalous_vesper_radeon_close();
 }
 
 struct session {
@@ -50,31 +33,9 @@ struct session {
 impl session {
     fn render(&mut self, name: &str) {
         let packet = &mut self.packet;
-        packet.build(&self.layers, &self.operations);
-        let readback = if self.check {
-            self.pixels.as_mut_ptr()
-        } else {
-            ptr::null_mut()
-        };
-        // SAFETY: Every count is derived from the corresponding contiguous
-        // vector. Only comparisons supply a full-sized output allocation.
-        let ok = unsafe {
-            exec_anomalous_vesper_radeon_draw(
-                packet.commands.as_ptr().cast(),
-                packet.commands.len(),
-                packet.tiles.as_ptr(),
-                packet.tiles.len(),
-                if packet.masks_changed {
-                    packet.masks.as_ptr()
-                } else {
-                    ptr::null()
-                },
-                packet.masks.len(),
-                packet.blur,
-                readback,
-            )
-        };
-        if ok != 1 {
+        let readback = self.check.then_some(self.pixels.as_mut_slice());
+        if !packet.build(&self.layers, &self.operations, None) || !renderer::draw(packet, readback)
+        {
             finish(1);
         }
         if self.check {
@@ -100,8 +61,7 @@ fn with_session(f: impl FnOnce(&mut session) -> i64) -> i64 {
 }
 
 fn finish(status: i32) -> ! {
-    // SAFETY: The sole session and its context belong to the entry thread.
-    unsafe { exec_anomalous_vesper_radeon_close() };
+    renderer::close();
     std::process::exit(status)
 }
 
@@ -285,22 +245,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let paint = concat!(include_str!("paint.comp"), "\0");
-    let blur = concat!(include_str!("blur.comp"), "\0");
-    // SAFETY: these NUL-terminated fixed programs and 193 roots are static.
-    let backend = unsafe {
-        exec_anomalous_vesper_radeon_open(
-            paint.as_ptr().cast(),
-            blur.as_ptr().cast(),
-            raster::gradient_roots().as_ptr(),
-            i32::from(!check),
-            i32::from(software),
-        )
+    let Some(backend) = renderer::open(!check, software) else {
+        std::process::exit(1)
     };
-    if backend != if software { 2 } else { 1 } {
-        eprintln!("Vesper Radeon could not select the requested renderer");
-        finish(1);
-    }
     if (&raw const exec_anomalous_vesper_radeon_strings_start).addr()
         >= (&raw const exec_anomalous_vesper_radeon_strings_end).addr()
     {
