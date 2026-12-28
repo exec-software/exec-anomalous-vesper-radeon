@@ -11,6 +11,13 @@ const columns: usize = width / tile;
 const tile_count: usize = columns * (height / tile);
 const _: () = assert!(width == 1024 && height == 768 && capacity == 1792);
 
+// Queued scenes have a per-frame work budget in addition to the wire limits.
+// The linked guest already has a trusted display list.
+pub struct budget {
+    pub tile_references: usize,
+    pub glyph_words: usize,
+}
+
 #[derive(Default)]
 pub struct packet {
     // Each record matches the four std430 vectors in paint.comp.
@@ -58,9 +65,10 @@ impl packet {
         tag: u8,
         coords: [i16; 4],
         colour: [u8; 3],
-    ) {
+        remaining: &mut Option<budget>,
+    ) -> bool {
         if opacity == 0 {
-            return;
+            return true;
         }
         let [x, y, end, bottom] = coords.map(i32::from);
         let mut pos = coords.map(i32::from);
@@ -91,9 +99,22 @@ impl packet {
         let [l, t, r, b] = clip.map(i32::from);
         let (left, top, right, low) = (left.max(l), top.max(t), right.min(r), low.min(b));
         if left >= right || top >= low {
-            return;
+            return true;
         }
-        if (32..=126).contains(&tag) {
+        let rows = (top as usize / tile)..(low as usize).div_ceil(tile);
+        let cols = (left as usize / tile)..(right as usize).div_ceil(tile);
+        let glyph = (32..=126).contains(&tag);
+        if let Some(budget) = remaining {
+            // Count every visible glyph even if its mask is already cached.
+            let words = if glyph { (pos[2] * pos[3]) as usize } else { 0 };
+            let references = rows.len() * cols.len();
+            if words > budget.glyph_words || references > budget.tile_references {
+                return false;
+            }
+            budget.glyph_words -= words;
+            budget.tile_references -= references;
+        }
+        if glyph {
             extra = self.glyph(tag, end);
         }
         let index = self.commands.len() as u32;
@@ -104,14 +125,23 @@ impl packet {
         cmd[8..12].copy_from_slice(&clip.map(u32::from));
         cmd[12..15].copy_from_slice(&[group as u32, u32::from(opacity), extra]);
         self.commands.push(cmd);
-        for row in (top as usize / tile)..(low as usize).div_ceil(tile) {
-            for col in (left as usize / tile)..(right as usize).div_ceil(tile) {
+        for row in rows {
+            for col in cols.clone() {
                 self.bins[row * columns + col].push(index);
             }
         }
+        true
     }
 
-    pub fn build(&mut self, layers: &composition, ops: &[primitive]) {
+    // Discard the packet on refusal. Its partially prepared masks and bins
+    // must never be reused with the previous device upload.
+    pub fn build(
+        &mut self,
+        layers: &composition,
+        ops: &[primitive],
+        mut remaining: Option<budget>,
+    ) -> bool {
+        let mut accepted = true;
         assert!(ops.len() <= capacity);
         self.bins.resize_with(tile_count, Vec::new);
         self.commands.clear();
@@ -124,9 +154,13 @@ impl packet {
         let retained = self.masks.len();
         self.blur = layers
             .visit(ops, |g, clip, a, tag, coords, rgb| {
-                self.record(g, clip, a, tag, coords, rgb);
+                accepted = accepted && self.record(g, clip, a, tag, coords, rgb, &mut remaining);
             })
             .unwrap_or(0) as u32;
+        if !accepted {
+            *self = Self::default();
+            return false;
+        }
         self.masks_changed = retained == 0 || retained != self.masks.len();
         self.tiles.clear();
         self.tiles.resize(tile_count + 1, 0);
@@ -135,5 +169,6 @@ impl packet {
             self.tiles.append(bin);
         }
         self.tiles[tile_count] = self.tiles.len() as u32;
+        true
     }
 }

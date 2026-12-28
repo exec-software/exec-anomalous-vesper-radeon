@@ -1,0 +1,226 @@
+// Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+// SPDX-License-Identifier: MIT
+
+//! One QEMU peer, one outstanding VRQ1 request and one unshared EGL context.
+//! Only copied wire records cross into the scene decoder and GL packetizer.
+#![allow(non_camel_case_types, non_upper_case_globals)]
+mod renderer;
+mod scene;
+
+use raster::{capacity, composition, height, primitive, width};
+use std::{
+    io::Write,
+    ptr::NonNull,
+    sync::atomic::{
+        AtomicU32,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+    time::Duration,
+};
+
+const region_size: usize = 4 * 1024 * 1024;
+const magic: u32 = u32::from_le_bytes(*b"VRQ1");
+const request: usize = 16;
+const completion: usize = 20;
+const status: usize = 24;
+const records_start: usize = 4096;
+const pixels_start: usize = 32768;
+const record_size: usize = 12;
+const layer_limit: usize = 24;
+const _: () = assert!(records_start + (capacity + layer_limit) * record_size <= pixels_start);
+const _: () = assert!(pixels_start + width * height * 3 <= region_size);
+
+unsafe extern "C" {
+    fn exec_anomalous_vesper_radeon_queue_map(fd: i32, size: usize) -> *mut AtomicU32;
+    fn exec_anomalous_vesper_radeon_queue_unmap(base: *mut AtomicU32, size: usize);
+}
+
+struct queue(NonNull<AtomicU32>);
+
+impl Drop for queue {
+    fn drop(&mut self) {
+        // SAFETY: map returns one owned mapping of the requested length.
+        unsafe { exec_anomalous_vesper_radeon_queue_unmap(self.0.as_ptr(), region_size) }
+    }
+}
+
+impl queue {
+    fn open(fd: i32) -> Option<Self> {
+        // SAFETY: the Linux adapter checks the descriptor, size and seals.
+        let base = unsafe { exec_anomalous_vesper_radeon_queue_map(fd, region_size) };
+        let shared = Self(NonNull::new(base)?);
+        (0..48)
+            .step_by(4)
+            .all(|at| shared.load(at) == 0)
+            .then_some(shared)
+    }
+
+    fn word(&self, at: usize) -> &AtomicU32 {
+        assert!(at < region_size && at % 4 == 0);
+        // SAFETY: mmap is page aligned and cannot be shrunk. Every access
+        // is an aligned atomic word wholly inside this live mapping.
+        unsafe { self.0.add(at / 4).as_ref() }
+    }
+
+    fn load(&self, at: usize) -> u32 {
+        u32::from_le(self.word(at).load(Relaxed))
+    }
+
+    fn store(&self, at: usize, value: u32) {
+        self.word(at).store(value.to_le(), Relaxed);
+    }
+
+    fn next(&self) -> u32 {
+        u32::from_le(self.word(request).load(Acquire))
+    }
+
+    fn publish(&self, provider: u32) {
+        self.store(4, 1);
+        self.store(8, region_size as u32);
+        self.store(12, provider);
+        self.word(0).store(magic.to_le(), Release);
+    }
+
+    fn scene(
+        &self,
+        provider: u32,
+        last: u32,
+        sequence: u32,
+    ) -> Option<(composition, Vec<primitive>)> {
+        if last.checked_add(1)? != sequence
+            || self.load(0) != magic
+            || self.load(4) != 1
+            || self.load(8) != region_size as u32
+            || self.load(12) != provider
+            || self.load(completion) != last
+            || self.load(28) != 0
+        {
+            return None;
+        }
+        let [ops, layers, blur, len] = [32, 36, 40, 44].map(|at| self.load(at) as usize);
+        if !(1..=capacity).contains(&ops)
+            || layers > layer_limit
+            || blur > layers
+            || len != record_size * (ops + layers)
+        {
+            return None;
+        }
+        let mut records = Vec::with_capacity(len);
+        for at in (records_start..records_start + len).step_by(4) {
+            records.extend_from_slice(&self.load(at).to_le_bytes());
+        }
+        if self.next() != sequence {
+            return None;
+        }
+        composition::decode_scene(ops, layers, blur, &records)
+    }
+
+    fn complete(&self, sequence: u32, rgb: Option<&[u8]>) {
+        if let Some(bytes) = rgb {
+            assert_eq!(bytes.len(), width * height * 3);
+            for (i, word) in bytes.chunks_exact(4).enumerate() {
+                self.store(
+                    pixels_start + 4 * i,
+                    u32::from_le_bytes(word.try_into().unwrap()),
+                );
+            }
+        }
+        self.store(status, if rgb.is_some() { 1 } else { 2 });
+        self.word(completion).store(sequence.to_le(), Release);
+    }
+}
+
+struct compositor {
+    packet: scene::packet,
+    pixels: Vec<u32>,
+    rgb: Vec<u8>,
+    verify: bool,
+}
+
+impl compositor {
+    fn render(&mut self, layers: &composition, ops: &[primitive]) -> Result<(), &'static str> {
+        // Each 16x16 tile visit can invoke the command for at most 256
+        // pixels per paint pass. A single blur can add one more paint pass.
+        let budget = scene::budget {
+            tile_references: 262_144,
+            glyph_words: 1_048_576,
+        };
+        if !self.packet.build(layers, ops, Some(budget)) {
+            return Err("scene exceeds work budget");
+        }
+        if !renderer::draw(&self.packet, Some(&mut self.pixels)) {
+            return Err("GL submission failed");
+        }
+        for (&pixel, dst) in self.pixels.iter().zip(self.rgb.chunks_exact_mut(3)) {
+            dst.copy_from_slice(&pixel.to_le_bytes()[..3]);
+        }
+        if self.verify {
+            let mut matches = self.pixels.iter().all(|pixel| pixel >> 24 == 255);
+            layers.rows(ops, |y, row| {
+                matches &= self.rgb[y * width * 3..(y + 1) * width * 3] == row[..];
+            });
+            if !matches {
+                return Err("GPU output differs from workspace rasterizer");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
+    let mut device = compositor {
+        packet: scene::packet::default(),
+        pixels: vec![0; width * height],
+        rgb: vec![0; width * height * 3],
+        verify: std::env::var_os("ANOMALOUS_RADEON_QUEUE_VERIFY").as_deref() == Some("1".as_ref()),
+    };
+    shared.publish(provider);
+    println!("Vesper queue ready");
+    std::io::stdout()
+        .flush()
+        .map_err(|_| "ready signal failed")?;
+    let mut last = 0;
+    loop {
+        let sequence = shared.next();
+        if sequence == last {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let result = shared
+            .scene(provider, last, sequence)
+            .ok_or("invalid request")
+            .and_then(|(layers, ops)| device.render(&layers, &ops));
+        if let Err(reason) = result {
+            shared.complete(sequence, None);
+            return Err(reason);
+        }
+        if shared.next() != sequence {
+            shared.complete(sequence, None);
+            return Err("request changed during rendering");
+        }
+        shared.complete(sequence, Some(&device.rgb));
+        if device.verify {
+            eprintln!("Vesper queue verified sequence {sequence}");
+        }
+        last = sequence;
+    }
+}
+
+fn main() -> Result<(), &'static str> {
+    let mut args = std::env::args().skip(1);
+    let software = match args.next().as_deref() {
+        Some("queue") => false,
+        Some("queue-reference") => true,
+        _ => return Err("expected queue or queue-reference"),
+    };
+    let fd = args
+        .next()
+        .and_then(|s| s.parse().ok())
+        .filter(|_| args.next().is_none())
+        .ok_or("expected one inherited descriptor")?;
+    let shared = queue::open(fd).ok_or("expected a fresh, size-sealed 4 MiB queue")?;
+    let backend = renderer::open(false, software).ok_or("renderer unavailable")?;
+    let result = serve(shared, backend as u32 + 2);
+    renderer::close();
+    result
+}
