@@ -1,0 +1,199 @@
+#version 450 core
+#extension GL_ARB_gpu_shader_int64 : require
+// Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// Match the integer coverage and blend order of workspace-service's
+// uniscreen_raster.rs and uniscreen_gradient.rs. Each invocation owns
+// one pixel. The host bins commands in display order into 64 x 48 tiles.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+struct command {
+    ivec4 pos;
+    uvec4 ink;
+    ivec4 clip;
+    uvec4 meta;
+};
+
+layout(std430, binding = 0) readonly buffer paint_commands { command commands[]; };
+layout(std430, binding = 1) readonly buffer paint_tiles { uint tiles[]; };
+layout(std430, binding = 2) readonly buffer paint_masks { uint masks[]; };
+layout(std430, binding = 3) writeonly buffer paint_output { uint output_pixels[]; };
+layout(std430, binding = 4) readonly buffer paint_backdrop { uint backdrop[]; };
+layout(std430, binding = 5) readonly buffer paint_roots {
+    uint roots[193];
+    uint reserved_word;
+    uint64_t reciprocal[4096];
+};
+
+layout(location = 0) uniform uint first_layer;
+layout(location = 1) uniform uint end_layer;
+
+const uint paint_one = 1u << 16;
+const uint64_t paint_unit_squared = uint64_t(1) << 52;
+
+uvec3 paint_mix(uvec3 dst, uvec3 src, uint alpha) {
+    return (dst * (255u - alpha) + src * alpha + 127u) / 255u;
+}
+
+// The host supplies 193 rounded Q15 square roots. Normalise the top
+// pair of bits, interpolate the mantissa and restore a Q16 distance.
+uint paint_gradient_distance(uint64_t squared) {
+    if (squared == 0) return 0u;
+    uint high = uint(squared >> 32);
+    int zeros = high != 0u ? 31 - findMSB(high) : 63 - findMSB(uint(squared));
+    uint mantissa = uint((squared << (zeros & ~1)) >> 48);
+    uint i = (mantissa >> 8) - 64u;
+    uint lo = roots[i];
+    uint delta = roots[i + 1u] - lo;
+    return (lo + ((delta * (mantissa & 255u) + 128u) >> 8)) >> ((zeros - 12) >> 1);
+}
+
+// Ordered rounding is anchored to the centre, including off-screen
+// lights. An identical threshold for all three channels preserves grey.
+const int paint_gradient_bayer[64] = int[64](
+     0, 48, 12, 60,  3, 51, 15, 63,
+    32, 16, 44, 28, 35, 19, 47, 31,
+     8, 56,  4, 52, 11, 59,  7, 55,
+    40, 24, 36, 20, 43, 27, 39, 23,
+     2, 50, 14, 62,  1, 49, 13, 61,
+    34, 18, 46, 30, 33, 17, 45, 29,
+    10, 58,  6, 54,  9, 57,  5, 53,
+    42, 26, 38, 22, 41, 25, 37, 21
+);
+
+uvec3 paint_gradient_radial(ivec2 p, command op, uvec3 dst) {
+    ivec2 radius = op.pos.zw;
+    ivec2 d = abs(p - op.pos.xy);
+    if (op.meta.z == 0u || any(greaterThanEqual(d, radius))) return dst;
+
+    // Round each reciprocal up. The transparent ellipse boundary
+    // thereby stays outside the strict Q52 test in both axes.
+    uint64_t sx = reciprocal[radius.x - 1];
+    uint64_t sy = reciprocal[radius.y - 1];
+    uint64_t squared = uint64_t(d.x * d.x) * sx + uint64_t(d.y * d.y) * sy;
+    if (squared >= paint_unit_squared) return dst;
+    uint falloff = paint_one - paint_gradient_distance(squared);
+    uint strength = (op.meta.z * paint_one + 127u) / 255u;
+    int alpha = int((uint64_t(strength) * falloff + 32768u) >> 16);
+    int threshold = paint_gradient_bayer[(d.y & 7) * 8 + (d.x & 7)];
+    int rounding = squared == 0 ? 32768 : (threshold << 10) + 512;
+    ivec3 change = (ivec3(op.ink.rgb) - ivec3(dst)) * alpha;
+    return uvec3(ivec3(dst) + ((change + rounding) >> 16));
+}
+
+uvec3 paint_gradient_vignette(ivec2 p, command op, uvec3 dst) {
+    ivec2 d = p * 2 - ivec2(1023, 767);
+    uint64_t sx = paint_unit_squared / (2 * 1024 * 1024);
+    uint64_t sy = paint_unit_squared / (2 * 768 * 768);
+    uint dist = paint_gradient_distance(uint64_t(d.x * d.x) * sx + uint64_t(d.y * d.y) * sy);
+    uint stop = paint_one * uint(op.pos.w) / 100u;
+    if (dist <= stop) return dst;
+    uint factor = (uint(op.pos.z) << 16) / (paint_one - stop);
+    uint alpha = ((dist - stop) * factor + 32768u) >> 16;
+    return paint_mix(dst, op.ink.rgb, alpha);
+}
+
+// A line owns both endpoints. The host orders them from top to
+// bottom and supplies floor(sqrt(16 * squared length)) in meta.z.
+uint paint_line_coverage(ivec2 p, ivec4 pos, int threshold) {
+    if (p.y < pos.y || p.y > pos.w || p.x < min(pos.x, pos.z) || p.x > max(pos.x, pos.z))
+        return 0u;
+    ivec2 span = pos.zw - pos.xy;
+    if (span.x == 0 || span.y == 0) return 16u;
+
+    // Extreme i16 endpoints require a wide cross product. Once the
+    // nearest sample is in range, all sixteen tests fit in signed i32.
+    ivec2 d = p - pos.xy;
+    int64_t cross8 = (int64_t(d.x) * span.y - int64_t(d.y) * span.x) * 8;
+    int reach = 3 * (abs(span.x) + span.y);
+    if (abs(cross8) > threshold + reach) return 0u;
+    if (abs(cross8) <= threshold - reach) return 16u;
+    uint hits = 0u;
+    for (int sy = -3; sy <= 3; sy += 2) {
+        for (int sx = -3; sx <= 3; sx += 2)
+            hits += uint(abs(int(cross8) + sx * span.y - sy * span.x) <= threshold);
+    }
+    return hits;
+}
+
+// Radius and distances are in eighths of a pixel. Only boundary
+// pixels need the 4 x 4 sample grid.
+uint paint_corner_coverage(ivec2 p, ivec4 pos, int radius) {
+    ivec2 inset = min(p - pos.xy, pos.zw - 1 - p);
+    if (any(greaterThanEqual(inset, ivec2(radius)))) return 16u;
+    ivec2 d = (radius - inset) * 8;
+    int r2 = 64 * radius * radius;
+    ivec2 outer = d - 1;
+    ivec2 inner = d - 7;
+    if (outer.x * outer.x + outer.y * outer.y <= r2) return 16u;
+    if (inner.x * inner.x + inner.y * inner.y > r2) return 0u;
+    uint hits = 0u;
+    for (int sy = 1; sy <= 7; sy += 2) {
+        for (int sx = 1; sx <= 7; sx += 2) {
+            ivec2 v = d - ivec2(sx, sy);
+            hits += uint(v.x * v.x + v.y * v.y <= r2);
+        }
+    }
+    return hits;
+}
+
+uvec3 paint_primitive(ivec2 p, command op, uvec3 dst) {
+    uint tag = op.ink.w;
+    if (tag == 2u) return paint_gradient_radial(p, op, dst);
+    if (tag == 3u) return paint_gradient_vignette(p, op, dst);
+    if (tag >= 32u && tag <= 126u) {
+        ivec2 d = p - op.pos.xy;
+        if (any(lessThan(d, ivec2(0))) || any(greaterThanEqual(d, op.pos.zw))) return dst;
+        // Eight vertical bands of 2000 font units. Retain the full
+        // coverage until the final divide, including on coloured text.
+        uint offset = uint(d.y * op.pos.z + d.x);
+        uint count = uint(masks.length());
+        if (op.meta.z >= count || offset >= count - op.meta.z) return dst;
+        uint area = masks[op.meta.z + offset];
+        return (op.ink.rgb * area + dst * (16000u - area) + 8000u) / 16000u;
+    }
+    uint coverage;
+    if (tag == 1u) {
+        coverage = paint_line_coverage(p, op.pos, int(op.meta.z));
+    } else {
+        if (any(lessThan(p, op.pos.xy)) || any(greaterThanEqual(p, op.pos.zw))) return dst;
+        if (tag == 0u) return op.ink.rgb;
+        coverage = paint_corner_coverage(p, op.pos, int(tag) - 128);
+    }
+    return paint_mix(dst, op.ink.rgb, (coverage * 255u + 8u) / 16u);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint pixel = uint(p.y * 1024 + p.x);
+    uint tile = gl_WorkGroupID.y * 64u + gl_WorkGroupID.x;
+    uint packed_rgb = first_layer == 0u ? 0u : backdrop[pixel];
+    uvec3 dst = (uvec3(packed_rgb) >> uvec3(0, 8, 16)) & 255u;
+
+    // A layer sees the completed backdrop. Paint all its overlapping
+    // primitives before applying the group's opacity exactly once.
+    uvec3 group = dst;
+    uint layer = end_layer;
+    uint opacity = 0u;
+    // The fixed header has one absolute offset per tile and a sentinel.
+    // Keep variable-length bin and command reads inside their bindings.
+    uint limit = min(tiles[tile + 1u], uint(tiles.length()));
+    for (uint i = max(3073u, tiles[tile]); i < limit; ++i) {
+        uint index = tiles[i];
+        if (index >= uint(commands.length())) continue;
+        command op = commands[index];
+        if (op.meta.x < first_layer) continue;
+        if (op.meta.x >= end_layer) break;
+        if (op.meta.x != layer) {
+            if (opacity != 0u) dst = paint_mix(dst, group, opacity);
+            group = dst;
+            layer = op.meta.x;
+            bool inside = all(greaterThanEqual(p, op.clip.xy)) && all(lessThan(p, op.clip.zw));
+            opacity = inside ? op.meta.y : 0u;
+        }
+        if (opacity != 0u) group = paint_primitive(p, op, group);
+    }
+    if (opacity != 0u) dst = paint_mix(dst, group, opacity);
+    output_pixels[pixel] = dst.r | (dst.g << 8) | (dst.b << 16) | 0xff000000u;
+}
