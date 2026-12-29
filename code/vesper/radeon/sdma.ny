@@ -1,0 +1,70 @@
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+module vesper.radeon.sdma
+
+import vesper.radeon
+
+# One COPY_LINEAR and one padding NOP on ring zero. These checks describe
+# the packet. The caller must own all three mappings for the entire job.
+pub fn exec_anomalous_vesper_radeon_sdma_admit(
+  probe_result: i64,
+  ip_discovery_version: i64,
+  rings: i64,
+  start_alignment_bytes: i64,
+  size_alignment_bytes: i64
+) -> i64
+  if probe_result != exec_anomalous_vesper_radeon_reference_device then return 0 end if
+  if ip_discovery_version != 0x060101 then return 0 end if
+  if rings <= 0 then return 0 end if
+  if rings > 0xffffffff then return 0 end if
+  if (rings & 1) == 0 then return 0 end if
+  if start_alignment_bytes <= 0 then return 0 end if
+  if size_alignment_bytes <= 0 then return 0 end if
+  if 4096 % start_alignment_bytes != 0 then return 0 end if
+  if 32 % size_alignment_bytes != 0 then return 0 end if
+  return 1
+end fn
+
+# Check the inclusive start against the exclusive limit minus length.
+# This keeps subsequent end calculations inside the 48-bit aperture.
+fn exec_anomalous_vesper_radeon_sdma_range(address: i64, length: i64) -> i64
+  if address <= 0 then return 0 end if
+  if (address & 4095) != 0 then return 0 end if
+  if address > 0x1000000000000 - length then return 0 end if
+  return 1
+end fn
+
+fn exec_anomalous_vesper_radeon_sdma_overlap(a: i64, a_length: i64, b: i64, b_length: i64) -> i64
+  if a >= b + b_length then return 0 end if
+  if b >= a + a_length then return 0 end if
+  return 1
+end fn
+
+pub fn exec_anomalous_vesper_radeon_sdma_word(
+  index: i64,
+  src: i64,
+  dst: i64,
+  bytes: i64,
+  ib: i64
+) -> i64
+  if index < 0 then return -1 end if
+  if index >= 8 then return -1 end if
+  if bytes != 4096 then
+    if bytes != 3145728 then return -1 end if
+  end if
+  if exec_anomalous_vesper_radeon_sdma_range(src, bytes) == 0 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_range(dst, bytes) == 0 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_range(ib, 4096) == 0 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_overlap(src, bytes, dst, bytes) != 0 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_overlap(ib, 4096, src, bytes) != 0 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_overlap(ib, 4096, dst, bytes) != 0 then return -1 end if
+
+  if index == 0 then return 1 end if
+  if index == 1 then return bytes - 1 end if
+  if index == 2 then return 0 end if
+  if index == 3 then return src & 0xffffffff end if
+  if index == 4 then return src >> 32 end if
+  if index == 5 then return dst & 0xffffffff end if
+  if index == 6 then return dst >> 32 end if
+  return 0
+end fn

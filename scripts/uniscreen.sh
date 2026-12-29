@@ -4,15 +4,18 @@
 # Run from the assembled Anomalous root after building the matching image.
 set -euo pipefail
 usage() {
-    echo "expected run, check, reference, queue-run, queue-smoke or queue-reference" >&2
+    echo "expected run, check, reference, queue-run, queue-smoke, queue-reference, sdma-run or sdma-smoke" >&2
     exit 2
 }
 [[ $# == 1 ]] || usage
 module=input
+sdma=0
+mode=$1
 case "$1" in
     run|check) ;;
     reference) export LIBGL_ALWAYS_SOFTWARE=1 ;;
     queue-run|queue-smoke|queue-reference) module=queue ;;
+    sdma-run|sdma-smoke) module=queue; sdma=1; mode="queue-${1#sdma-}" ;;
     *) usage ;;
 esac
 host=$(cd "$(dirname "$0")/../code/host" && pwd)
@@ -21,6 +24,7 @@ runtime="$PWD/runtime/nillib/native/libnilruntime_freestanding.a"
 raster="$PWD/vessels/workspace-service/src/uniscreen_raster.rs"
 if [[ $module == queue ]]; then
     inputs=(scripts/uniscreen-queue.py build/uniscreen-queue-dev.img)
+    if (( sdma )); then inputs+=("$runtime"); fi
 else
     inputs=("$guest" "$runtime")
 fi
@@ -29,23 +33,47 @@ for source in "$raster" "${inputs[@]}"; do
 done
 work=$(mktemp -d "$PWD/build/vesper-host.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
-pkg-config --print-errors --exists epoxy sdl2
-read -r -a cflags <<<"$(pkg-config --cflags epoxy sdl2)"
-read -r -a libs <<<"$(pkg-config --libs epoxy sdl2)"
+packages=(epoxy sdl2)
+if (( sdma )); then packages+=(libdrm_amdgpu libdrm); fi
+pkg-config --print-errors --exists "${packages[@]}"
+read -r -a cflags <<<"$(pkg-config --cflags "${packages[@]}")"
+read -r -a libs <<<"$(pkg-config --libs "${packages[@]}")"
 flags=(--edition 2024 -Dwarnings -Copt-level=3 -Cpanic=abort)
+extra=()
+if (( sdma )); then
+    if [[ $1 == sdma-smoke ]]; then
+        NIL_SDK="$PWD/runtime" "$host/../../scripts/sdma-test.sh"
+    fi
+    # Use the same checked freestanding SDK and archive as the booted image.
+    NIL_SDK="$PWD/runtime" "$host/../../scripts/sdma-policy.sh" build "$work/policy.o"
+    cflags+=(-DVESPER_SDMA)
+    cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma.c" -o "$work/sdma.o"
+    extra=(--cfg vesper_sdma -Crelocation-model=static -Clink-arg="$work/sdma.o"
+           -Clink-arg="$work/policy.o" -Clink-arg="$runtime")
+fi
 rustc "${flags[@]}" -A non_camel_case_types -A non_upper_case_globals --crate-name raster \
     --crate-type rlib "$raster" -o "$work/libraster.rlib"
 for source in device "$module"; do
     cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/$source.c" -o "$work/$source.o"
 done
 if [[ $module == queue ]]; then
-    rustc "${flags[@]}" "$host/queue.rs" --extern "raster=$work/libraster.rlib" \
-        -Clink-arg="$work/device.o" -Clink-arg="$work/queue.o" "${libs[@]/#/-Clink-arg=}" \
-        -o "$work/queue-host"
-    if [[ $1 != queue-run ]]; then
+    build_queue_renderer() {
+        rustc "${flags[@]}" "$host/queue.rs" --extern "raster=$work/libraster.rlib" \
+            -Clink-arg="$work/device.o" -Clink-arg="$work/queue.o" "${extra[@]}" \
+            "${libs[@]/#/-Clink-arg=}" "$@"
+    }
+    build_queue_renderer -o "$work/queue-host"
+    if [[ $1 == sdma-smoke ]]; then
+        cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma_fence_test.c" -o "$work/fence.o"
+        build_queue_renderer -Clink-arg="$work/fence.o" -Clink-arg=-Wl,--wrap=amdgpu_cs_query_fence_status \
+            -o "$work/queue-fence-test"
+        python3 -B "$host/sdma_recovery.py" "$work/queue-fence-test" 2>&1 | tee "$work/fence.log"
+        grep -Fxq 'Vesper test withheld the fourth completed SDMA fence' "$work/fence.log"
+    fi
+    if [[ $mode != queue-run ]]; then
         python3 -B "$host/queue_test.py" "${1#queue-}" "$work/queue-host"
     fi
-    python3 -B scripts/uniscreen-queue.py "${1#queue-}" "$work/queue-host"
+    python3 -B scripts/uniscreen-queue.py "${mode#queue-}" "$work/queue-host"
     exit
 fi
 if [[ $1 != run ]]; then

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+# SPDX-License-Identifier: MIT
+# Build or test the freestanding policy. No DRM headers or devices needed.
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+    echo "usage: $0 smoke | build OUTPUT.o" >&2
+    exit 2
+}
+case "${1:-}" in
+    smoke) [[ $# == 1 ]] || usage ;;
+    build) [[ $# == 2 && -n $2 && ! -d $2 ]] || usage ;;
+    *) usage ;;
+esac
+root=$(cd "$(dirname "$0")/.." && pwd)
+sdk=${NIL_SDK:-}
+if [[ -z $sdk ]]; then
+    for candidate in "$PWD/runtime" "$root/../../runtime" "$root/.execute/djinn-runtime/nil-sdk/bin"; do
+        if [[ -x $candidate/nilcompiler ]]; then sdk=$candidate; break; fi
+    done
+fi
+if [[ -z $sdk || ! -x $sdk/nilcompiler || ! -x $sdk/nilassembler ]]; then
+    echo "Set NIL_SDK to a directory containing nilcompiler and nilassembler" >&2
+    exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-sdma.XXXXXXXX")
+trap 'rm -r -- "$work"' EXIT
+source_dir="$root/code/vesper/radeon"
+compile() {
+    "$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o "$work/$1.nil" \
+        "$source_dir/sdma_$1.ny" "$source_dir/sdma.ny" "$source_dir.ny"
+}
+compile entry
+"$sdk/nilassembler" --unmanaged --freestanding --no-red-zone -o "$work/sdma.o" "$work/entry.nil"
+# A portable build must not quietly acquire the hosted NIL runtime or libc.
+nm -g --format=posix "$work/sdma.o" | awk '{print $1, $2}' | sort >"$work/symbols"
+diff -u - "$work/symbols" <<'SYMBOLS'
+__ny_entry T
+exec_anomalous_vesper_radeon_sdma_emit U
+exec_anomalous_vesper_radeon_sdma_input U
+nyrt_abi_version U
+nyrt_context_begin U
+nyrt_context_end U
+nyrt_fail U
+nyrt_profile_site U
+SYMBOLS
+if [[ $1 == build ]]; then
+    cp -- "$work/sdma.o" "$2"
+    exit 0
+fi
+
+compile smoke
+"$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$work/smoke.nil"
+
+# Link the exact production object to fake callbacks. Check the complete
+# native ABI without giving the fixture access to a command submission API.
+cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/sdma.o" \
+    "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/policy" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+extern int64_t __ny_entry(void);
+
+static int64_t input[14] = {
+    0x15861002, 2, 0x038000d1, 0, 0x8d01103c, 1, 0x060101, 1, 256, 32
+};
+static int64_t expected[8] = {1, 4095, 0, 0xfffff000, 0x1234, 0xaa000000, 0x4321, 0};
+static int64_t emitted;
+static int64_t refuse = -1;
+
+int64_t exec_anomalous_vesper_radeon_sdma_input(int64_t index) {
+    if (index < 0 || index >= 14) abort();
+    return input[index];
+}
+
+int64_t exec_anomalous_vesper_radeon_sdma_emit(int64_t index, int64_t value) {
+    if (index != emitted || index >= 8 || value != expected[index]) abort();
+    if (index == refuse) return 0;
+    ++emitted;
+    return 1;
+}
+
+static void check(int64_t status, int64_t words) {
+    emitted = 0;
+    int64_t result = __ny_entry();
+    if (result != status || emitted != words) {
+        fprintf(stderr, "SDMA policy returned %lld after %lld words, expected %lld and %lld\n",
+                (long long)result, (long long)emitted, (long long)status, (long long)words);
+        exit(1);
+    }
+}
+
+int main(void) {
+    check(0, 0);
+    for (int i = 0; i < 10; ++i) {
+        int64_t saved = input[i];
+        input[i] = i == 3 ? 0x10000 : 0;
+        check(1, 0);
+        input[i] = saved;
+    }
+    for (int i = 10; i < 14; ++i) {
+        input[i] = 4096;
+        check(2, 0);
+        input[i] = 0;
+    }
+    input[10] = 0x1234fffff000;
+    input[11] = 0x4321aa000000;
+    input[12] = 4096;
+    input[13] = 4096;
+    check(0, 8);
+    input[12] = 3145728;
+    expected[1] = 0x2fffff;
+    check(0, 8);
+    for (refuse = 0; refuse < 8; ++refuse) check(3, refuse);
+    refuse = -1;
+    input[13] = input[11] + 4096;
+    check(2, 0);
+    input[13] = 4096;
+    check(0, 8);
+    return 0;
+}
+C
+"$work/policy"
+echo "Vesper SDMA policy passed strict VM and freestanding callback checks"

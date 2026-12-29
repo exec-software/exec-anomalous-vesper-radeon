@@ -12,7 +12,7 @@ even on a host with a Radeon. CPU composition remains the default in
 Anomalous. The guest continues to use the framebuffer handed over by
 Threshold for scanout, including when the host renders its scene.
 
-The native driver has no port, MMIO, DMA, firmware or display-control access.
+The guest driver has no port, MMIO, DMA, firmware or display-control access.
 Device discovery alone gives no evidence of rendering or display ownership.
 
 ## Run the evidence checks
@@ -105,6 +105,35 @@ the CPU rasterizer, then check QEMU scanout and recovery from a paused
 renderer. The interactive target omits the CPU comparison. See
 [ADR 0009](docs/adr/0009-render-queued-uniscreen-scenes.md) for the wire
 format, work limits and withdrawal behavior.
+
+## Use the 8060S copy engine
+
+The [SDMA path](docs/adr/0010-submit-radeon-sdma-copies.md) replaces GL
+readback in the queued renderer. Freestanding Ny builds the copy packet.
+Linux amdgpu runs it on the reference 8060S with SDMA 6.1.1. OpenGL
+still runs the compute shaders.
+
+With `NIL_SDK` set, run `./scripts/sdma-policy.sh smoke` for the strict VM
+and native packet checks. With libdrm and libdrm_amdgpu development
+headers installed, run `./scripts/sdma-test.sh` for simulated failures.
+Neither command requires a GPU.
+
+On the reference machine use the QEMU prerequisites above, plus libdrm,
+libdrm_amdgpu, readable PCI identification, a writable amdgpu render node
+and EGL device queries with GL external memory object FD support.
+Run these commands from the assembled OS root.
+
+```sh
+./djinn run -- vesper-sdma-policy-smoke
+./djinn run -- uniscreen-sdma-smoke
+./djinn run -- uniscreen-sdma-run
+```
+
+The smoke target first checks recovery in a separate test renderer.
+Its expected fence error must be followed by five matching CPU scanouts.
+The ordinary renderer then verifies two full copies before guest startup.
+The launcher refuses unsupported hardware. A failed submission during a session retires
+the renderer and the guest recovers through the standard queue deadline.
 
 ## Integrate with Anomalous
 

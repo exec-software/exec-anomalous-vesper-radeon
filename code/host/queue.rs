@@ -31,6 +31,8 @@ const _: () = assert!(records_start + (capacity + layer_limit) * record_size <= 
 const _: () = assert!(pixels_start + width * height * 3 <= region_size);
 
 unsafe extern "C" {
+    #[cfg(vesper_sdma)]
+    fn exec_anomalous_vesper_radeon_sdma_stopping() -> i32;
     fn exec_anomalous_vesper_radeon_queue_map(fd: i32, size: usize) -> *mut AtomicU32;
     fn exec_anomalous_vesper_radeon_queue_unmap(base: *mut AtomicU32, size: usize);
 }
@@ -149,7 +151,7 @@ impl compositor {
             return Err("scene exceeds work budget");
         }
         if !renderer::draw(&self.packet, Some(&mut self.pixels)) {
-            return Err("GL submission failed");
+            return Err("scene composition or readback failed");
         }
         for (&pixel, dst) in self.pixels.iter().zip(self.rgb.chunks_exact_mut(3)) {
             dst.copy_from_slice(&pixel.to_le_bytes()[..3]);
@@ -181,6 +183,12 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
         .map_err(|_| "ready signal failed")?;
     let mut last = 0;
     loop {
+        // SAFETY: The SDMA bridge reads only its sig_atomic_t stop flag.
+        // Finish any in-flight submission before closing the owned mappings.
+        #[cfg(vesper_sdma)]
+        if unsafe { exec_anomalous_vesper_radeon_sdma_stopping() } != 0 {
+            return Ok(());
+        }
         let sequence = shared.next();
         if sequence == last {
             std::thread::sleep(Duration::from_millis(1));
