@@ -15,6 +15,27 @@ Threshold for scanout, including when the host renders its scene.
 The guest driver has no port, MMIO, DMA, firmware or display-control access.
 Device discovery alone gives no evidence of rendering or display ownership.
 
+## Package the driver
+
+Use an external [Execute starter kit](https://github.com/exec-software/exec/blob/925ae6aa0307f48cfb05fc502fb34730ae0de5f4/docs/projects.md)
+with project-unit support. Set `KIT` to its absolute path and `NIL_SDK`
+to a compatible SDK. Run in the Git checkout with the source files and
+manifest staged or committed.
+
+```sh
+djinn="$KIT/.execute/djinn.an"
+"$djinn" check --project "$PWD"
+"$djinn" package --project "$PWD"
+"$djinn" build --project "$PWD"
+"$djinn" test --project "$PWD"
+```
+
+The [source package](docs/adr/0014-package-the-radeon-source-unit.md)
+lands in `.execute/djinn-void/packages/`. Build produces the freestanding
+SDMA policy object. Test checks the policy and guest commands without a
+GPU. Repeat build and test in the extracted package using the external
+kit. The checkout also includes an older kit for the audit below.
+
 ## Run the evidence checks
 
 Use x86-64 Linux, Bash, GNU coreutils, awk and a NIL SDK. Set `NIL_SDK` to

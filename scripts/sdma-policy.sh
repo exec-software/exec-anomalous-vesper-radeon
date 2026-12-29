@@ -48,6 +48,7 @@ nyrt_fail U
 nyrt_profile_site U
 SYMBOLS
 if [[ $1 == build ]]; then
+    mkdir -p -- "$(dirname -- "$2")"
     cp -- "$work/sdma.o" "$2"
     exit 0
 fi
