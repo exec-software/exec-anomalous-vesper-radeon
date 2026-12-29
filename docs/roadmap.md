@@ -16,10 +16,15 @@
   using a freestanding Ny packet and Linux-managed GPU resources.
 - [Guest copy selection](adr/0011-bind-guest-sdma-requests-to-private-slots.md)
   with two immutable private command buffers and per-scene receipts.
+- [Per-copy mappings](adr/0012-scope-radeon-mappings-to-a-copy.md)
+  planned by freestanding Ny. Five separate objects share one guarded VA
+  reservation. The host removes all three active mappings before readback.
 
 ## Before native GPU rendering
 
-Prove isolated resource allocation and revocation, a bounded submission
+Measure map, submit, wait and unmap costs separately. The hosted proof
+observes amdgpu acknowledgements and keeps one transfer outstanding.
+Prove hardware isolation and revocation, a bounded submission
 queue, completion and timeout recovery on dedicated hardware. Reuse the
 hosted comparison scenes for native readback. Preserve CPU presentation
 until recovery and device withdrawal have both been demonstrated.

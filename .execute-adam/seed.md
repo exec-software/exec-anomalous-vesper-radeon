@@ -23,3 +23,9 @@ metadata check before the supervisor sees its header. Keep the length
 after the first 40 bytes divisible by three, including every short final
 chunk. An 80-byte header failed at first presentation. A 76-byte header
 admits 331 records in the same mailbox.
+
+For the [guarded SDMA layout](../docs/adr/0012-scope-radeon-mappings-to-a-copy.md),
+reserve the complete range before allocating any buffer objects. Keep
+reservation, GPU mappings and CPU mappings separate in failure tests.
+The CPU fixture must keep both destinations inaccessible until the last
+successful unmap, including the source unmap after a completed fence.

@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: MIT
 # Exercise the real Linux adapter and Ny object without linking a DRM driver.
 set -euo pipefail
+if [[ $# != 0 && ( $# != 1 || $1 != smoke ) ]]; then
+    echo "usage: $0 [smoke]" >&2
+    exit 2
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 sdk=${NIL_SDK:-"$PWD/runtime"}
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-sdma-test.XXXXXXXX")
@@ -14,10 +18,11 @@ read -r -a cflags <<<"$flags"
 cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie "${cflags[@]}" -U_FORTIFY_SOURCE \
     "$root/code/host/sdma.c" "$root/code/host/sdma_test.c" "$work/policy.o" \
     "$sdk/nillib/native/libnilruntime_freestanding.a" \
-    -Wl,--wrap=open,--wrap=close,--wrap=fstat,--wrap=pread -o "$work/test"
+    -Wl,--wrap=open,--wrap=close,--wrap=fstat,--wrap=pread \
+    -Wl,--wrap=exec_anomalous_vesper_radeon_sdma_emit -o "$work/test"
 ulimit -c 0
 if ! "$work/test" 2>"$work/log"; then
     cat "$work/log" >&2
     exit 1
 fi
-echo "Vesper SDMA adapter passed allocation, packet, fence and teardown checks (simulated DRM)"
+echo "Vesper SDMA adapter passed guarded allocation, packet, fence, revocation and teardown checks (simulated DRM)"
