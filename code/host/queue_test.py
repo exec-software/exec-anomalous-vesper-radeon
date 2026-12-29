@@ -12,6 +12,8 @@ import unittest
 
 mode, binary = sys.argv[1:]
 reference = mode == "reference"
+sdma = mode == "sdma-smoke"
+tag = b"SDM1" if sdma else bytes(4)
 extent = 4 * 1024 * 1024
 seals = fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
 frame = 32768
@@ -30,7 +32,14 @@ def region(size=extent, seal=seals):
         os.close(fd)
 
 
-def submit(fd, sequence, records, ops=1, layers=0, blur=0, length=None):
+def transfer(sequence):
+    slot = (sequence - 1) & 1
+    return [sequence, slot, 1, 0x2fffff, 0, 0x10000000, 0, 0x20000000 + slot * 0x400000, 0, 0]
+
+
+def submit(fd, sequence, records, ops=1, layers=0, blur=0, length=None, packet=None):
+    if sdma:
+        os.pwrite(fd, struct.pack("<10I", *(transfer(sequence) if packet is None else packet)), 48)
     os.pwrite(fd, records, 4096)
     size = len(records) if length is None else length
     os.pwrite(fd, struct.pack("<4I", ops, layers, blur, size), 32)
@@ -68,7 +77,7 @@ class Queue(unittest.TestCase):
             try:
                 self.await_word(process, fd, 0, 0x31515256)
                 self.assertEqual(os.pread(fd, 44, 4), struct.pack(
-                    "<3I", 1, extent, 4 if reference else 3) + bytes(32))
+                    "<3I", 1, extent, 4 if reference else 3) + bytes(12) + tag + bytes(16))
                 yield process, fd
             finally:
                 if process.poll() is None:
@@ -94,12 +103,35 @@ class Queue(unittest.TestCase):
                 self.await_word(process, fd, 20, index)
                 self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
                 self.assertTrue(os.pread(fd, 1024 * 768 * 3, frame) == value * (1024 * 768))
+                self.assertEqual(os.pread(fd, 8, 88), struct.pack("<2I", index, 1 + ((index - 1) & 1)))
             process.terminate()
             _, err = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0, err)
             self.assertIn(b"Vesper SDMA 6.1.1 ready, two full copies verified", err)
             self.assertIn(b"Vesper SDMA completed 6 copies", err)
             self.assertIn(b"Vesper SDMA teardown complete", err)
+
+    @unittest.skipUnless(sdma, "dedicated SDMA host only")
+    def test_sdma_rejects_unbound_commands(self):
+        for index in range(13):
+            with self.subTest(index=index), self.online() as (process, fd):
+                words = transfer(1)
+                if index < 10:
+                    words[index] ^= 1
+                elif index == 10:
+                    words[3] = 4095  # Fixture size cannot qualify a frame.
+                elif index == 11:
+                    os.pwrite(fd, bytes(4), 28)
+                else:
+                    os.pwrite(fd, struct.pack("<2I", 1, 1), 88)
+                os.pwrite(fd, b"kept", frame)
+                submit(fd, 1, rectangle, packet=words)
+                _, err = process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 1, err)
+                self.assertEqual(os.pread(fd, 8, 20), struct.pack("<2I", 1, 2))
+                self.assertEqual(os.pread(fd, 4, frame), b"kept")
+                self.assertIn(b"Vesper SDMA completed 2 copies", err)
+                self.assertIn(b"Vesper SDMA teardown complete", err)
 
     def test_scanout(self):
         with self.online() as (process, fd):

@@ -17,3 +17,9 @@ IP major and minor alone omit the stepping. In libdrm 2.4.125 the short
 VA helper substitutes default access bits. Use the raw operation to retain
 the permissions in [ADR 0010](../docs/adr/0010-submit-radeon-sdma-copies.md).
 A successful GL import consumes the exported descriptor.
+
+The private display update still passes through the existing Rite
+metadata check before the supervisor sees its header. Keep the length
+after the first 40 bytes divisible by three, including every short final
+chunk. An 80-byte header failed at first presentation. A 76-byte header
+admits 331 records in the same mailbox.

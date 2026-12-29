@@ -23,6 +23,11 @@ const magic: u32 = u32::from_le_bytes(*b"VRQ1");
 const request: usize = 16;
 const completion: usize = 20;
 const status: usize = 24;
+const transfer_tag: u32 = if cfg!(vesper_sdma) {
+    u32::from_le_bytes(*b"SDM1")
+} else {
+    0
+};
 const records_start: usize = 4096;
 const pixels_start: usize = 32768;
 const record_size: usize = 12;
@@ -33,6 +38,12 @@ const _: () = assert!(pixels_start + width * height * 3 <= region_size);
 unsafe extern "C" {
     #[cfg(vesper_sdma)]
     fn exec_anomalous_vesper_radeon_sdma_stopping() -> i32;
+    #[cfg(vesper_sdma)]
+    fn exec_anomalous_vesper_radeon_sdma_prepare(
+        sequence: u32,
+        slot: u32,
+        words: *const u32,
+    ) -> i32;
     fn exec_anomalous_vesper_radeon_queue_map(fd: i32, size: usize) -> *mut AtomicU32;
     fn exec_anomalous_vesper_radeon_queue_unmap(base: *mut AtomicU32, size: usize);
 }
@@ -51,7 +62,7 @@ impl queue {
         // SAFETY: the Linux adapter checks the descriptor, size and seals.
         let base = unsafe { exec_anomalous_vesper_radeon_queue_map(fd, region_size) };
         let shared = Self(NonNull::new(base)?);
-        (0..48)
+        (0..96)
             .step_by(4)
             .all(|at| shared.load(at) == 0)
             .then_some(shared)
@@ -80,6 +91,7 @@ impl queue {
         self.store(4, 1);
         self.store(8, region_size as u32);
         self.store(12, provider);
+        self.store(28, transfer_tag);
         self.word(0).store(magic.to_le(), Release);
     }
 
@@ -95,7 +107,7 @@ impl queue {
             || self.load(8) != region_size as u32
             || self.load(12) != provider
             || self.load(completion) != last
-            || self.load(28) != 0
+            || self.load(28) != transfer_tag
         {
             return None;
         }
@@ -117,6 +129,32 @@ impl queue {
         composition::decode_scene(ops, layers, blur, &records)
     }
 
+    #[cfg(vesper_sdma)]
+    fn transfer(&self) -> [u32; 10] {
+        std::array::from_fn(|i| self.load(48 + i * 4))
+    }
+
+    #[cfg(vesper_sdma)]
+    fn prepare(&self, last: u32, sequence: u32, transfer: &[u32; 10]) -> Result<(), &'static str> {
+        let prior = if last == 0 { 0 } else { 1 + ((last - 1) & 1) };
+        if transfer[0] != sequence
+            || self.load(88) != last
+            || self.load(92) != prior
+            || self.next() != sequence
+        {
+            return Err("stale SDMA transfer");
+        }
+        // SAFETY: This is a private, checked-length snapshot. The adapter
+        // validates all eight words synchronously and retains no pointer.
+        if unsafe {
+            exec_anomalous_vesper_radeon_sdma_prepare(sequence, transfer[1], transfer[2..].as_ptr())
+        } != 1
+        {
+            return Err("invalid SDMA packet");
+        }
+        Ok(())
+    }
+
     fn complete(&self, sequence: u32, rgb: Option<&[u8]>) {
         if let Some(bytes) = rgb {
             assert_eq!(bytes.len(), width * height * 3);
@@ -126,6 +164,13 @@ impl queue {
                     u32::from_le_bytes(word.try_into().unwrap()),
                 );
             }
+        }
+        #[cfg(vesper_sdma)]
+        if rgb.is_some() {
+            // Only a finished copy can advance the receipt. Slot numbers
+            // here are one-based to distinguish slot zero from no receipt.
+            self.store(88, sequence);
+            self.store(92, 1 + ((sequence - 1) & 1));
         }
         self.store(status, if rgb.is_some() { 1 } else { 2 });
         self.word(completion).store(sequence.to_le(), Release);
@@ -194,13 +239,24 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
+        #[cfg(vesper_sdma)]
+        let transfer = shared.transfer();
         let result = shared
             .scene(provider, last, sequence)
             .ok_or("invalid request")
-            .and_then(|(layers, ops)| device.render(&layers, &ops));
+            .and_then(|(layers, ops)| {
+                #[cfg(vesper_sdma)]
+                shared.prepare(last, sequence, &transfer)?;
+                device.render(&layers, &ops)
+            });
         if let Err(reason) = result {
             shared.complete(sequence, None);
             return Err(reason);
+        }
+        #[cfg(vesper_sdma)]
+        if shared.transfer() != transfer || shared.load(28) != transfer_tag {
+            shared.complete(sequence, None);
+            return Err("SDMA transfer changed during rendering");
         }
         if shared.next() != sequence {
             shared.complete(sequence, None);

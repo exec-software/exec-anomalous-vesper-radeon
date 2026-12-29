@@ -109,8 +109,11 @@ format, work limits and withdrawal behavior.
 ## Use the 8060S copy engine
 
 The [SDMA path](docs/adr/0010-submit-radeon-sdma-copies.md) replaces GL
-readback in the queued renderer. Freestanding Ny builds the copy packet.
-Linux amdgpu runs it on the reference 8060S with SDMA 6.1.1. OpenGL
+readback in the queued renderer. The booted workspace builds
+[two logical copy packets](docs/adr/0011-bind-guest-sdma-requests-to-private-slots.md)
+in freestanding Ny and selects one per scene. The Linux helper checks
+each selection against a private mapping and submits its own matching
+packet on the reference 8060S with SDMA 6.1.1. OpenGL
 still runs the compute shaders.
 
 With `NIL_SDK` set, run `./scripts/sdma-policy.sh smoke` for the strict VM
@@ -137,9 +140,9 @@ the renderer and the guest recovers through the standard queue deadline.
 
 ## Integrate with Anomalous
 
-Pin this repository at `vesper/radeon`. Compile only `code/vesper/radeon.ny`
-into the freestanding guest. The other Ny sources and shell collector are
-host tools. The [decision record](docs/adr/0006-vesper-discovery.md) describes
+Pin this repository at `vesper/radeon`. The ordinary guest uses
+`code/vesper/radeon.ny`. The queued build also compiles the separate
+`sdma_guest.ny` entry and `sdma.ny` from the driver directory. The [decision record](docs/adr/0006-vesper-discovery.md) describes
 the private input and how to interpret the result.
 
 [Roadmap](docs/roadmap.md) · [Execute Starter Kit](https://github.com/exec-software/exec) ·
