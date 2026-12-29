@@ -80,16 +80,18 @@ static struct amdgpu_bo {
     struct amdgpu_va { struct amdgpu_bo *owner; } range;
 } slots[] = {
     [source]      = {.address = 0x100001000, .size = bytes},
-    [destination] = {.address = 0x200002000, .size = bytes},
-    [commands]    = {.address = 0x300003000, .size = page},
+    // The second destination crosses a 32-bit boundary.
+    [destination] = {.address = 0x2fff00000, .size = 2 * bytes},
+    [commands]    = {.address = 0x400003000, .size = 2 * page},
 };
 static int next_slot, acquisition, fail_at;
 static int refuse(void) { return ++acquisition == fail_at; }
-static void *readback;
-static uint32_t packet[page / 4], pixels[bytes / 4];
+static uint8_t *readback;
+static _Alignas(page) uint32_t packet[2][page / 4];
+static uint32_t pixels[bytes / 4];
 static enum fault { good, submit_error, stale, timeout, fence_error, reset_error, reset,
                     release_error } fault;
-static unsigned submits, fences, resets;
+static unsigned maps, submits, fences, resets;
 
 int amdgpu_device_initialize(int fd, uint32_t *major, uint32_t *minor, amdgpu_device_handle *out) {
     assert(fd == render_fd && render && !config && !device.live);
@@ -153,6 +155,7 @@ int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t o
     assert(dev == &device && device.live && !offset && size == b->size && address == b->address);
     if (op == AMDGPU_VA_OP_MAP) {
         assert(b->stage == reserved);
+        ++maps;
         assert(flags == (b == &slots[destination] ? AMDGPU_VM_PAGE_WRITEABLE : AMDGPU_VM_PAGE_READABLE));
         if (refuse()) return -1;
         b->stage = mapped;
@@ -168,10 +171,14 @@ int amdgpu_bo_cpu_map(amdgpu_bo_handle b, void **out) {
     if (refuse()) return -1;
     if (b == &slots[destination]) {
         // Any premature destination read, even one discarded later, faults the test.
-        readback = mmap(NULL, bytes, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        readback = mmap(NULL, 2 * bytes, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         assert(readback != MAP_FAILED);
         *out = readback;
-    } else *out = packet;
+    } else {
+        assert(!mprotect(packet, sizeof(packet), PROT_READ | PROT_WRITE));
+        memset(packet, 0xcd, sizeof(packet));
+        *out = packet;
+    }
     b->stage = cpu;
     return 0;
 }
@@ -197,13 +204,19 @@ int amdgpu_bo_export(amdgpu_bo_handle b, enum amdgpu_bo_handle_type type, uint32
 
 int amdgpu_cs_submit(amdgpu_context_handle ctx, uint64_t flags, struct amdgpu_cs_request *r,
                      uint32_t count) {
-    const uint32_t expected[] = {1, bytes - 1, 0, 0x1000, 1, 0x2000, 2, 0};
+    const uint32_t expected[2][8] = {
+        {1, bytes - 1, 0, 0x1000, 1, 0xfff00000, 2, 0},
+        {1, bytes - 1, 0, 0x1000, 1, 0x00200000, 3, 0},
+    };
+    unsigned slot = submits & 1;
     assert(ctx == &context && context.live && count == 1 && !flags && !r->flags);
     assert(r->ip_type == AMDGPU_HW_IP_DMA && !r->ip_instance && !r->ring);
     assert(r->resources == &list && list.live && !r->number_of_dependencies && !r->dependencies);
     assert(!r->fence_info.handle && !r->fence_info.offset && r->number_of_ibs == 1);
-    assert(!r->ibs->flags && r->ibs->size == 8 && r->ibs->ib_mc_address == slots[commands].address);
-    assert(!memcmp(packet, expected, sizeof(expected)));
+    assert(!r->ibs->flags && r->ibs->size == 8);
+    assert(r->ibs->ib_mc_address == slots[commands].address + slot * page);
+    for (int i = 0; i < 2; ++i)
+        assert(!memcmp(packet[i], expected[i], sizeof(expected[i])));
     ++submits;
     r->seq_no = 100 + submits - (fault == stale);
     return fault == submit_error ? -1 : 0;
@@ -223,16 +236,20 @@ int amdgpu_cs_query_reset_state2(amdgpu_context_handle ctx, uint64_t *flags) {
     *flags = fault == reset;
     if (fault == reset_error) return -1;
     if (!*flags) {
-        assert(!mprotect(readback, bytes, PROT_READ | PROT_WRITE));
-        memset(readback, submits, bytes);
-        assert(!mprotect(readback, bytes, PROT_READ));
+        // Only the current slot becomes readable, and only after the fence
+        // and reset check. Reading the previous slot faults the fixture.
+        uint8_t *current = readback + ((submits - 1) & 1) * bytes;
+        assert(!mprotect(current, bytes, PROT_READ | PROT_WRITE));
+        memset(current, submits, bytes);
+        assert(!mprotect(current, bytes, PROT_READ));
     }
     return 0;
 }
 
 int amdgpu_bo_cpu_unmap(amdgpu_bo_handle b) {
     assert(b->stage == cpu);
-    if (b == &slots[destination]) assert(!munmap(readback, bytes));
+    if (b == &slots[destination]) assert(!munmap(readback, 2 * bytes));
+    else assert(!mprotect(packet, sizeof(packet), PROT_READ));
     b->stage = mapped;
     return 0;
 }
@@ -272,8 +289,27 @@ static void check_released(void) {
     for (int i = 0; i < 3; ++i) assert(slots[i].stage == empty);
 }
 
+static void check_bad_range(enum slot slot, uint64_t address) {
+    uint64_t saved = slots[slot].address;
+    slots[slot].address = address;
+    next_slot = 0;
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    assert(!maps && !submits);
+    check_released();
+    slots[slot].address = saved;
+}
+
 // Refuse each acquisition in order, from device discovery through DMA-BUF export.
 static void check_open(void) {
+    // Cross-slot aliases that independent per-packet checks would miss.
+    check_bad_range(commands, slots[destination].address - page);
+    check_bad_range(commands, slots[destination].address + 2 * bytes - page);
+    check_bad_range(destination, slots[source].address - 2 * bytes + page);
+    check_bad_range(source, slots[commands].address + page);
+    check_bad_range(source, 0);
+    check_bad_range(source, slots[source].address + 1);
+    check_bad_range(destination, (UINT64_C(1) << 48) - bytes);
+    check_bad_range(commands, UINT64_MAX - page + 1);
     for (fail_at = 1; ; ++fail_at) {
         next_slot = acquisition = 0;
         int fd = exec_anomalous_vesper_radeon_sdma_open(node, bytes);
@@ -288,21 +324,71 @@ static void check_open(void) {
     }
 }
 
+static const uint32_t logical[2][8] = {
+    {1, bytes - 1, 0, 0x10000000, 0, 0x20000000, 0, 0},
+    {1, bytes - 1, 0, 0x10000000, 0, 0x20400000, 0, 0},
+};
+
+static void check_pixels(unsigned value) {
+    for (size_t i = 0; i < bytes / 4; ++i) assert(pixels[i] == value * 0x01010101u);
+    assert(!mprotect(readback, 2 * bytes, PROT_NONE));
+}
+
+static void check_ticket(unsigned sequence) {
+    unsigned slot = (sequence - 1) & 1;
+    uint32_t words[8];
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(0, slot, logical[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, NULL));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence + 2, slot, logical[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot ^ 1, logical[slot ^ 1]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, UINT32_MAX, logical[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, logical[slot ^ 1]));
+    for (unsigned i = 0; i < 8; ++i) {
+        memcpy(words, logical[slot], sizeof(words));
+        words[i] ^= 1;
+        assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, words));
+    }
+    memcpy(words, logical[slot], sizeof(words));
+    words[1] = page - 1;
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, words));
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    assert(submits == sequence + 1);
+    memcpy(words, logical[slot], sizeof(words));
+    assert(exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, words));
+    memset(words, 0, sizeof(words));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, logical[slot]));
+}
+
 static void check_copy(enum fault failure) {
     assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == export_fd);
     assert(!exec_anomalous_vesper_radeon_sdma_copy(NULL, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes - 4));
-    assert(!submits && exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
-    for (size_t i = 0; i < bytes / 4; ++i) assert(pixels[i] == 0x01010101);
-    assert(!mprotect(readback, bytes, PROT_NONE));
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
+        assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+        check_pixels(i + 1);
+    }
+    check_ticket(1);
+    assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    check_pixels(3);
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
+    check_ticket(2);
     fault = failure;
     int complete = fault == good || fault == release_error;
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == complete);
-    for (size_t i = 0; i < bytes / 4; ++i) assert(pixels[i] == (complete ? 0x02020202 : 0x01010101));
-    assert(fences == (fault == submit_error || fault == stale ? 1u : 2u));
-    assert(resets == (complete || fault == reset_error || fault == reset ? 2u : 1u));
-    if (!complete) assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
-    assert(submits == 2);
+    check_pixels(complete ? 4 : 3);
+    assert(fences == (fault == submit_error || fault == stale ? 3u : 4u));
+    assert(resets == (complete || fault == reset_error || fault == reset ? 4u : 3u));
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(2, 1, logical[1]));
+    assert(submits == 4);
+    if (complete) {
+        check_ticket(3);
+        assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+        check_pixels(5);
+    }
     exec_anomalous_vesper_radeon_sdma_close();
     if (complete) check_released();
     else {

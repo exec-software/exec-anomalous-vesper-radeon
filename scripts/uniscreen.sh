@@ -73,7 +73,9 @@ if [[ $module == queue ]]; then
     if [[ $mode != queue-run ]]; then
         python3 -B "$host/queue_test.py" "${1#queue-}" "$work/queue-host"
     fi
-    python3 -B scripts/uniscreen-queue.py "${mode#queue-}" "$work/queue-host"
+    options=()
+    if (( sdma )); then options+=(--require-sdma); fi
+    python3 -B scripts/uniscreen-queue.py "${mode#queue-}" "$work/queue-host" "${options[@]}"
     exit
 fi
 if [[ $1 != run ]]; then

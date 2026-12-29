@@ -14,6 +14,8 @@
   guest, which can retire the queue and keep presenting through the CPU.
 - [SDMA 6.1.1 readback](adr/0010-submit-radeon-sdma-copies.md) on the 8060S
   using a freestanding Ny packet and Linux-managed GPU resources.
+- [Guest copy selection](adr/0011-bind-guest-sdma-requests-to-private-slots.md)
+  with two immutable private command buffers and per-scene receipts.
 
 ## Before native GPU rendering
 

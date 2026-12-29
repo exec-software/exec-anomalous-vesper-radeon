@@ -63,7 +63,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/sdma.o" \
 #include <stdio.h>
 #include <stdlib.h>
 
-extern int64_t __ny_entry(void);
+extern int32_t __ny_entry(void);
 
 static int64_t input[14] = {
     0x15861002, 2, 0x038000d1, 0, 0x8d01103c, 1, 0x060101, 1, 256, 32
@@ -125,4 +125,37 @@ int main(void) {
 }
 C
 "$work/policy"
-echo "Vesper SDMA policy passed strict VM and freestanding callback checks"
+
+# Exercise the exact two logical commands and every early callback refusal.
+compile guest
+"$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
+    -o "$work/guest.o" "$work/guest.nil"
+cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/guest.o" \
+    "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/guest" <<'C'
+#include <stdint.h>
+#include <stdlib.h>
+
+extern int32_t __ny_entry(void);
+static int64_t count, stop;
+
+int64_t exec_anomalous_vesper_radeon_sdma_guest_emit(int64_t index, int64_t value) {
+    const uint32_t expected[16] = {
+        1, 0x2fffff, 0, 0x10000000, 0, 0x20000000, 0, 0,
+        1, 0x2fffff, 0, 0x10000000, 0, 0x20400000, 0, 0
+    };
+    if (index != count || index >= 16 || value != expected[index]) abort();
+    if (index == stop) return 0;
+    ++count;
+    return 1;
+}
+
+int main(void) {
+    for (stop = 0; stop <= 16; ++stop) {
+        count = 0;
+        if (__ny_entry() != (stop == 16 ? 0 : 2) || count != stop) return 1;
+    }
+    return 0;
+}
+C
+"$work/guest"
+echo "Vesper SDMA policy passed strict VM, native adapter and guest slot checks"

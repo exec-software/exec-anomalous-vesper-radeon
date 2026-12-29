@@ -3,7 +3,7 @@
  *
  * Single-owner Linux adapter for the freestanding Vesper packet builder.
  * Linux owns the GPU VM, scheduling and reset. Only driver-allocated virtual
- * addresses enter Ny. The guest cannot describe a transfer or change an IB.
+ * addresses enter the host Ny entry. A logical guest request cannot change a physical IB.
  */
 #define _GNU_SOURCE
 #include "sdma.h"
@@ -18,7 +18,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
-enum { page = 4096, packet_words = 8, frame_size = 1024 * 768 * 4 };
+enum { page = 4096, packet_words = 8, slot_count = 2, frame_size = 1024 * 768 * 4 };
 struct allocation {
     amdgpu_bo_handle bo;
     amdgpu_va_handle range;
@@ -36,7 +36,8 @@ static struct {
     struct allocation source, destination, commands;
     uint64_t last, copies;
     int64_t input[14];
-    uint32_t packet[packet_words];
+    uint32_t packet[packet_words], frozen[slot_count][packet_words];
+    uint32_t ticket;
     unsigned emitted;
     int building;
 } sdma = { .fd = -1 };
@@ -51,7 +52,7 @@ int exec_anomalous_vesper_radeon_sdma_stopping(void) {
     return stopping;
 }
 
-extern int64_t __ny_entry(void);
+extern int32_t __ny_entry(void);
 
 int64_t exec_anomalous_vesper_radeon_sdma_input(int64_t index) {
     if (!sdma.building || index < 0 || index >= 14) return -1;
@@ -68,7 +69,7 @@ int64_t exec_anomalous_vesper_radeon_sdma_emit(int64_t index, int64_t value) {
 static int sdma_policy(unsigned expected_words) {
     sdma.emitted = 0;
     sdma.building = 1;
-    int64_t result = __ny_entry();
+    int32_t result = __ny_entry();
     sdma.building = 0;
     return result == 0 && sdma.emitted == expected_words;
 }
@@ -112,8 +113,8 @@ static int sdma_profile(void) {
     return sdma_policy(0);
 }
 
-static int sdma_allocate(struct allocation *slot, uint32_t bytes, uint32_t domain,
-                         uint64_t permissions, int cpu) {
+static int sdma_allocate(struct allocation *slot, uint32_t bytes, uint32_t domain) {
+    int cpu = domain == AMDGPU_GEM_DOMAIN_GTT;
     struct amdgpu_bo_alloc_request request = {
         .alloc_size = bytes, .phys_alignment = page, .preferred_heap = domain,
         .flags = cpu ? AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED : AMDGPU_GEM_CREATE_NO_CPU_ACCESS,
@@ -122,11 +123,32 @@ static int sdma_allocate(struct allocation *slot, uint32_t bytes, uint32_t domai
     if (amdgpu_bo_alloc(sdma.gpu, &request, &slot->bo) ||
         amdgpu_va_range_alloc(sdma.gpu, amdgpu_gpu_va_range_general, bytes, page,
                               0, &slot->address, &slot->range, 0)) return 0;
+    return 1;
+}
+
+// Validate each complete allocation before installing any mapping. Per-copy
+// Ny checks alone would miss a second command page aliasing the first frame.
+static int sdma_ranges(void) {
+    const struct allocation *ranges[] = {&sdma.source, &sdma.destination, &sdma.commands};
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct allocation *a = ranges[i];
+        if (!a->address || a->address % page ||
+            a->address > (UINT64_C(1) << 48) - a->bytes) return 0;
+        for (unsigned j = 0; j < i; ++j) {
+            const struct allocation *b = ranges[j];
+            if (a->address < b->address + b->bytes && b->address < a->address + a->bytes)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int sdma_map(struct allocation *slot, uint64_t permissions) {
     // Use the raw API to preserve the requested access bits exactly.
-    if (amdgpu_bo_va_op_raw(sdma.gpu, slot->bo, 0, bytes, slot->address, permissions,
-                            AMDGPU_VA_OP_MAP)) return 0;
+    if (amdgpu_bo_va_op_raw(sdma.gpu, slot->bo, 0, slot->bytes, slot->address,
+                            permissions, AMDGPU_VA_OP_MAP)) return 0;
     slot->mapped = 1;
-    return !cpu || !amdgpu_bo_cpu_map(slot->bo, &slot->cpu);
+    return slot == &sdma.source || !amdgpu_bo_cpu_map(slot->bo, &slot->cpu);
 }
 
 static int sdma_release(struct allocation *slot) {
@@ -171,18 +193,26 @@ int exec_anomalous_vesper_radeon_sdma_open(const char *node, uint32_t bytes) {
 
     stage = "GPU allocation";
     if (amdgpu_cs_ctx_create(sdma.gpu, &sdma.context) ||
-        !sdma_allocate(&sdma.source, bytes, AMDGPU_GEM_DOMAIN_VRAM, AMDGPU_VM_PAGE_READABLE, 0) ||
-        !sdma_allocate(&sdma.destination, bytes, AMDGPU_GEM_DOMAIN_GTT, AMDGPU_VM_PAGE_WRITEABLE, 1) ||
-        !sdma_allocate(&sdma.commands, page, AMDGPU_GEM_DOMAIN_GTT, AMDGPU_VM_PAGE_READABLE, 1))
-        goto failed;
+        !sdma_allocate(&sdma.source, bytes, AMDGPU_GEM_DOMAIN_VRAM) ||
+        !sdma_allocate(&sdma.destination, slot_count * bytes, AMDGPU_GEM_DOMAIN_GTT) ||
+        !sdma_allocate(&sdma.commands, slot_count * page, AMDGPU_GEM_DOMAIN_GTT) ||
+        !sdma_ranges()) goto failed;
+
+    stage = "GPU mapping";
+    if (!sdma_map(&sdma.source, AMDGPU_VM_PAGE_READABLE) ||
+        !sdma_map(&sdma.destination, AMDGPU_VM_PAGE_WRITEABLE) ||
+        !sdma_map(&sdma.commands, AMDGPU_VM_PAGE_READABLE)) goto failed;
 
     stage = "Ny packet";
     sdma.input[10] = sdma.source.address;
-    sdma.input[11] = sdma.destination.address;
     sdma.input[12] = bytes;
-    sdma.input[13] = sdma.commands.address;
-    if (!sdma_policy(packet_words)) goto failed;
-    memcpy(sdma.commands.cpu, sdma.packet, sizeof(sdma.packet));
+    for (unsigned slot = 0; slot < slot_count; ++slot) {
+        sdma.input[11] = sdma.destination.address + slot * bytes;
+        sdma.input[13] = sdma.commands.address + slot * page;
+        if (!sdma_policy(packet_words)) goto failed;
+        memcpy(sdma.frozen[slot], sdma.packet, sizeof(sdma.packet));
+        memcpy((uint8_t *)sdma.commands.cpu + slot * page, sdma.packet, sizeof(sdma.packet));
+    }
     if (amdgpu_bo_cpu_unmap(sdma.commands.bo)) goto failed;
     sdma.commands.cpu = NULL;
 
@@ -203,10 +233,41 @@ failed:
     return -1;
 }
 
+int exec_anomalous_vesper_radeon_sdma_prepare(uint32_t sequence, uint32_t slot, const uint32_t *words) {
+    // Only completed transfers count. The two clear probes are independent
+    // of guest numbering. A 64-bit comparison also rules out sequence wrap.
+    if (!sdma.ready || sdma.pending || sdma.ticket || !words || !sequence ||
+        sdma.copies < slot_count || sequence != sdma.copies - slot_count + 1 ||
+        slot != ((sequence - 1) & 1)) return 0;
+    const uint32_t logical[packet_words] = {
+        1, frame_size - 1, 0, 0x10000000, 0, 0x20000000 + slot * 0x00400000, 0, 0
+    };
+    uint32_t relocated[packet_words];
+    memcpy(relocated, words, sizeof(relocated));
+    if (memcmp(relocated, logical, sizeof(logical))) return 0;
+
+    // Relocate only in this private scratch. The command BO has already
+    // been unmapped from the CPU and contains only host-generated packets.
+    uint64_t src = sdma.source.address, dst = sdma.destination.address + slot * frame_size;
+    relocated[3] = (uint32_t)src;
+    relocated[4] = (uint32_t)(src >> 32);
+    relocated[5] = (uint32_t)dst;
+    relocated[6] = (uint32_t)(dst >> 32);
+    if (memcmp(relocated, sdma.frozen[slot], sizeof(relocated))) return 0;
+    sdma.ticket = sequence;
+    return 1;
+}
+
 int exec_anomalous_vesper_radeon_sdma_copy(uint32_t *pixels, uint32_t bytes) {
-    if (!sdma.ready || sdma.pending || !pixels || bytes != frame_size) return 0;
+    uint32_t ticket = sdma.ticket;
+    sdma.ticket = 0;
+    if (!sdma.ready || sdma.pending || !pixels || bytes != frame_size ||
+        (sdma.copies >= slot_count && !ticket)) return 0;
+    uint32_t slot = ticket ? (ticket - 1) & 1 : (uint32_t)sdma.copies;
     sdma.ready = 0;
-    struct amdgpu_cs_ib_info ib = {.ib_mc_address = sdma.commands.address, .size = packet_words};
+    struct amdgpu_cs_ib_info ib = {
+        .ib_mc_address = sdma.commands.address + slot * page, .size = packet_words,
+    };
     struct amdgpu_cs_request request = {
         .ip_type = AMDGPU_HW_IP_DMA, .resources = sdma.resources,
         .number_of_ibs = 1, .ibs = &ib,
@@ -233,7 +294,7 @@ int exec_anomalous_vesper_radeon_sdma_copy(uint32_t *pixels, uint32_t bytes) {
     sdma.pending = 0;
     sdma.last = request.seq_no;
     ++sdma.copies;
-    memcpy(pixels, sdma.destination.cpu, bytes);
+    memcpy(pixels, (uint8_t *)sdma.destination.cpu + slot * frame_size, bytes);
     sdma.ready = 1;
     return 1;
 }

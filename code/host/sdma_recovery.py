@@ -22,6 +22,9 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, queue=None):
 
     def check_response(sequence, status):
         header = struct.unpack("<3I", os.pread(fd, 12, 16))
+        # Frame two must never acquire a successful completion receipt.
+        if os.pread(fd, 8, 88) != struct.pack("<2I", 1, 1):
+            raise RuntimeError("lost or incorrectly advanced SDMA receipt")
         if header != (sequence, sequence, status) or os.pread(fd, len(first), 32768) != first:
             raise RuntimeError(f"unexpected SDMA response or changed RGB payload at {header}")
 
