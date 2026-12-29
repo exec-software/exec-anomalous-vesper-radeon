@@ -91,10 +91,49 @@ fn exec_anomalous_vesper_radeon_sdma_test_ranges() -> i64
   return 0
 end fn
 
+fn exec_anomalous_vesper_radeon_sdma_test_plan() -> i64
+  let base = 0x1ffcfe000
+  let extent = 0x908000
+  let frame = 0x300000
+  let last = 0x1000000000000 - extent
+  # The source ends just before the first guard at a 32-bit carry.
+  if exec_anomalous_vesper_radeon_sdma_plan_word(0, base, extent, frame) != 0xffcff000 then return 70 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(1, base, extent, frame) != 1 then return 71 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(3, base, extent, frame) != 1 then return 72 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(4, base, extent, frame) != 0 then return 73 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(5, base, extent, frame) != 2 then return 74 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(7, base, extent, frame) != 2 then return 75 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(16, last, extent, frame) != 0xffffe000 then return 76 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(17, last, extent, frame) != 65535 then return 77 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(18, last, extent, frame) != 4096 then return 78 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(19, last, extent, frame) != 1 then return 79 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(25, base, extent, frame) != 0 then return 80 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(26, base, extent, frame) != 2 then return 81 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(33, base, extent, frame) != 0x301000 then return 82 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(34, base, extent, frame) != 2 then return 83 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(-1, base, extent, frame) != -1 then return 84 end if
+  if exec_anomalous_vesper_radeon_sdma_plan_word(36, base, extent, frame) != -1 then return 85 end if
+  let mut i: i64 = 0
+  while i < 36 do
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, last, extent, frame) < 0 then return 86 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, last + 4096, extent, frame) != -1 then return 87 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, 0, extent, frame) != -1 then return 88 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, -4096, extent, frame) != -1 then return 89 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, base + 1, extent, frame) != -1 then return 90 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, base, extent - 4096, frame) != -1 then return 91 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, base, extent + 4096, frame) != -1 then return 92 end if
+    if exec_anomalous_vesper_radeon_sdma_plan_word(i, base, extent, 4096) != -1 then return 93 end if
+    i = i + 1
+  end while
+  return 0
+end fn
+
 fn main() -> i64
   let profile = exec_anomalous_vesper_radeon_sdma_test_profile()
   if profile != 0 then return profile end if
   let words = exec_anomalous_vesper_radeon_sdma_test_words()
   if words != 0 then return words end if
-  return exec_anomalous_vesper_radeon_sdma_test_ranges()
+  let ranges = exec_anomalous_vesper_radeon_sdma_test_ranges()
+  if ranges != 0 then return ranges end if
+  return exec_anomalous_vesper_radeon_sdma_test_plan()
 end fn

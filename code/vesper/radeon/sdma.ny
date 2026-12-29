@@ -68,3 +68,48 @@ pub fn exec_anomalous_vesper_radeon_sdma_word(
   if index == 6 then return dst >> 32 end if
   return 0
 end fn
+
+# The reservation contains three frames and two command pages. Leave an
+# unmapped page on each end and between every pair of buffers. Derive the
+# mappings and the command words from the same checked reservation.
+fn exec_anomalous_vesper_radeon_sdma_plan_address(base: i64, role: i64, frame: i64) -> i64
+  let page = 4096
+  if role < 3 then return base + page + role * (frame + page) end if
+  return base + page + 3 * (frame + page) + (role - 3) * (page + page)
+end fn
+
+# Words 0..19 describe source, two destinations, then two command pages.
+# Each record is [address low, address high, length, access]. Access 1
+# permits reads and 2 permits writes. Words 20..35 encode the two copies.
+pub fn exec_anomalous_vesper_radeon_sdma_plan_word(
+  index: i64,
+  base: i64,
+  extent: i64,
+  frame: i64
+) -> i64
+  if index < 0 then return -1 end if
+  if index >= 36 then return -1 end if
+  if frame != 3145728 then return -1 end if
+  if extent != 3 * frame + 8 * 4096 then return -1 end if
+  if exec_anomalous_vesper_radeon_sdma_range(base, extent) == 0 then return -1 end if
+  if index < 20 then
+    let role = index >> 2
+    let field = index & 3
+    let address = exec_anomalous_vesper_radeon_sdma_plan_address(base, role, frame)
+    if field == 0 then return address & 0xffffffff end if
+    if field == 1 then return address >> 32 end if
+    if field == 2 then
+      if role < 3 then return frame end if
+      return 4096
+    end if
+    if role == 1 then return 2 end if
+    if role == 2 then return 2 end if
+    return 1
+  end if
+
+  let slot = (index - 20) >> 3
+  let src = exec_anomalous_vesper_radeon_sdma_plan_address(base, 0, frame)
+  let dst = exec_anomalous_vesper_radeon_sdma_plan_address(base, 1 + slot, frame)
+  let ib = exec_anomalous_vesper_radeon_sdma_plan_address(base, 3 + slot, frame)
+  return exec_anomalous_vesper_radeon_sdma_word((index - 20) & 7, src, dst, frame, ib)
+end fn

@@ -14,7 +14,7 @@ fn exec_anomalous_vesper_radeon_sdma_emit(index: i64, value: i64) -> i64
 end fn
 
 # The adapter supplies an immutable snapshot. It must discard any partial
-# packet and may submit only after a successful return from this entry.
+# response and may submit only after a successful return from this entry.
 fn main() -> i64
   let device = exec_anomalous_vesper_radeon_probe(
     exec_anomalous_vesper_radeon_sdma_input(0), exec_anomalous_vesper_radeon_sdma_input(1),
@@ -29,6 +29,22 @@ fn main() -> i64
   let dst = exec_anomalous_vesper_radeon_sdma_input(11)
   let bytes = exec_anomalous_vesper_radeon_sdma_input(12)
   let ib = exec_anomalous_vesper_radeon_sdma_input(13)
+  let mode = exec_anomalous_vesper_radeon_sdma_input(14)
+  if mode == 1 then
+    # Plan mode uses words 10 and 11 for the reservation base and extent.
+    # The planner assigns both command pages. An external IB is invalid.
+    if ib != 0 then return 2 end if
+    let mut at: i64 = 0
+    while at < 36 do
+      let value = exec_anomalous_vesper_radeon_sdma_plan_word(at, src, dst, bytes)
+      if value < 0 then return 2 end if
+      if exec_anomalous_vesper_radeon_sdma_emit(at, value) != 1 then return 3 end if
+      at = at + 1
+    end while
+    return 0
+  end if
+  if mode != 0 then return 2 end if
+
   # Before allocating any mappings, the adapter can query admission with
   # a completely empty transfer. Never encode a zero-byte COPY_LINEAR.
   if bytes == 0 then

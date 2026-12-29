@@ -112,12 +112,14 @@ The [SDMA path](docs/adr/0010-submit-radeon-sdma-copies.md) replaces GL
 readback in the queued renderer. The booted workspace builds
 [two logical copy packets](docs/adr/0011-bind-guest-sdma-requests-to-private-slots.md)
 in freestanding Ny and selects one per scene. The Linux helper checks
-each selection against a private mapping and submits its own matching
-packet on the reference 8060S with SDMA 6.1.1. OpenGL
-still runs the compute shaders.
+each selection against a [guarded address layout](docs/adr/0012-scope-radeon-mappings-to-a-copy.md)
+planned by Ny. For each copy, only the source, selected destination and
+selected command page are mapped for SDMA. The CPU reads the result after
+all three mappings have been removed. OpenGL still runs the compute shaders.
+Linux amdgpu owns the physical GPU and implements the mapping operations.
 
 With `NIL_SDK` set, run `./scripts/sdma-policy.sh smoke` for the strict VM
-and native packet checks. With libdrm and libdrm_amdgpu development
+and native packet and memory layout checks. With libdrm and libdrm_amdgpu development
 headers installed, run `./scripts/sdma-test.sh` for simulated failures.
 Neither command requires a GPU.
 
@@ -132,8 +134,9 @@ Run these commands from the assembled OS root.
 ./djinn run -- uniscreen-sdma-run
 ```
 
-The smoke target first checks recovery in a separate test renderer.
-Its expected fence error must be followed by five matching CPU scanouts.
+The smoke target checks recovery in two separate test renderers.
+One withholds a fence result. The other withholds the final unmap result.
+Each expected error must be followed by five matching CPU scanouts.
 The ordinary renderer then verifies two full copies before guest startup.
 The launcher refuses unsupported hardware. A failed submission during a session retires
 the renderer and the guest recovers through the standard queue deadline.

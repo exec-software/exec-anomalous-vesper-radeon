@@ -65,20 +65,20 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/sdma.o" \
 
 extern int32_t __ny_entry(void);
 
-static int64_t input[14] = {
+static int64_t input[15] = {
     0x15861002, 2, 0x038000d1, 0, 0x8d01103c, 1, 0x060101, 1, 256, 32
 };
-static int64_t expected[8] = {1, 4095, 0, 0xfffff000, 0x1234, 0xaa000000, 0x4321, 0};
+static int64_t expected[36] = {1, 4095, 0, 0xfffff000, 0x1234, 0xaa000000, 0x4321, 0};
 static int64_t emitted;
 static int64_t refuse = -1;
 
 int64_t exec_anomalous_vesper_radeon_sdma_input(int64_t index) {
-    if (index < 0 || index >= 14) abort();
+    if (index < 0 || index >= 15) abort();
     return input[index];
 }
 
 int64_t exec_anomalous_vesper_radeon_sdma_emit(int64_t index, int64_t value) {
-    if (index != emitted || index >= 8 || value != expected[index]) abort();
+    if (index != emitted || index >= 36 || value != expected[index]) abort();
     if (index == refuse) return 0;
     ++emitted;
     return 1;
@@ -92,6 +92,40 @@ static void check(int64_t status, int64_t words) {
                 (long long)result, (long long)emitted, (long long)status, (long long)words);
         exit(1);
     }
+}
+
+// Walk the whole reservation independently. Count each guard page and
+// compare every permission, length, address half and relocated packet.
+static void check_plan(int64_t base) {
+    const int64_t page = 4096, frame = 0x300000;
+    input[10] = base;
+    input[11] = 0x908000;
+    input[12] = frame;
+    input[13] = 0;
+    input[14] = 1;
+    int64_t cursor = base + page;
+    for (int role = 0; role < 5; ++role) {
+        int64_t *record = &expected[4 * role];
+        record[0] = cursor & 0xffffffff;
+        record[1] = cursor >> 32;
+        record[2] = role < 3 ? frame : page;
+        record[3] = (role == 1 || role == 2) ? 2 : 1;
+        cursor += record[2] + page;
+    }
+    if (cursor != base + input[11]) abort();
+    for (int slot = 0; slot < 2; ++slot) {
+        const int64_t *destination = &expected[4 * (slot + 1)];
+        int64_t *packet = &expected[20 + 8 * slot];
+        packet[0] = 1;
+        packet[1] = frame - 1;
+        packet[2] = 0;
+        packet[3] = expected[0];
+        packet[4] = expected[1];
+        packet[5] = destination[0];
+        packet[6] = destination[1];
+        packet[7] = 0;
+    }
+    check(0, 36);
 }
 
 int main(void) {
@@ -121,6 +155,31 @@ int main(void) {
     check(2, 0);
     input[13] = 4096;
     check(0, 8);
+    check_plan(4096);
+    // Exercise each page position of the 32-bit carry inside the arena.
+    for (int64_t base = 0x200000000 - 0x908000; base <= 0x200000000; base += 4096)
+        check_plan(base);
+    check_plan((INT64_C(1) << 48) - 0x908000);
+    for (refuse = 0; refuse < 36; ++refuse) check(3, refuse);
+    refuse = -1;
+    for (int i = 10; i < 14; ++i) {
+        int64_t saved = input[i];
+        input[i] = saved + 4096;
+        check(2, 0);
+        input[i] = saved - 1;
+        check(2, 0);
+        input[i] = saved;
+    }
+    input[14] = -1;
+    check(2, 0);
+    input[14] = 2;
+    check(2, 0);
+    input[14] = 1;
+    input[10] = INT64_MAX;
+    check(2, 0);
+    input[10] = 0;
+    check(2, 0);
+    check_plan(4096);
     return 0;
 }
 C
@@ -158,4 +217,4 @@ int main(void) {
 }
 C
 "$work/guest"
-echo "Vesper SDMA policy passed strict VM, native adapter and guest slot checks"
+echo "Vesper SDMA policy passed strict VM, guarded layout, native adapter and guest slot checks"

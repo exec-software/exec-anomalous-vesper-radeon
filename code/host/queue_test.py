@@ -107,6 +107,7 @@ class Queue(unittest.TestCase):
             process.terminate()
             _, err = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0, err)
+            self.assertIn(b"Vesper SDMA guarded arena, per-copy mappings enabled", err)
             self.assertIn(b"Vesper SDMA 6.1.1 ready, two full copies verified", err)
             self.assertIn(b"Vesper SDMA completed 6 copies", err)
             self.assertIn(b"Vesper SDMA teardown complete", err)

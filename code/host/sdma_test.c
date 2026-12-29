@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Link in place of libdrm. The adapter, headers, and Ny policy are real.
- * Each resource moves up one stage per acquisition and down one per release.
+ * Track long-lived CPU ownership separately from per-submit GPU mappings.
  */
 #define _GNU_SOURCE
 #include "sdma.h"
@@ -71,27 +71,41 @@ void drmFreeVersion(drmVersionPtr v) { assert(v == &version); }
 
 static struct amdgpu_device { int live; } device;
 static struct amdgpu_context { int live; } context;
-static struct amdgpu_bo_list { int live; } list;
-enum stage { empty, allocated, reserved, mapped, cpu };
-enum slot { source, destination, commands };
+static struct amdgpu_bo_list { int live; } lists[2];
+// The two destination addresses straddle 4 GiB. The independent offsets
+// leave one guard page at each end and between every pair of objects.
+static struct amdgpu_va { int live; uint64_t address; } arena = {.address = 0x2ffa00000};
+enum { extent = 0x908000 };
+enum stage { empty, allocated, cpu, sealed };
+enum slot { source, destination0, destination1, commands0, commands1, count };
 static struct amdgpu_bo {
     enum stage stage;
-    uint64_t address, size;
-    struct amdgpu_va { struct amdgpu_bo *owner; } range;
-} slots[] = {
-    [source]      = {.address = 0x100001000, .size = bytes},
-    // The second destination crosses a 32-bit boundary.
-    [destination] = {.address = 0x2fff00000, .size = 2 * bytes},
-    [commands]    = {.address = 0x400003000, .size = 2 * page},
+    uint32_t offset, size;
+} slots[count] = {
+    [source]       = {.offset = 0x001000, .size = bytes},
+    [destination0] = {.offset = 0x302000, .size = bytes},
+    [destination1] = {.offset = 0x603000, .size = bytes},
+    [commands0]    = {.offset = 0x904000, .size = page},
+    [commands1]    = {.offset = 0x906000, .size = page},
 };
+
+static amdgpu_bo_handle member(unsigned slot, unsigned role) {
+    assert(slot < 2 && role < 3);
+    const unsigned ids[] = {source, destination0 + slot, commands0 + slot};
+    return &slots[ids[role]];
+}
+
 static int next_slot, acquisition, fail_at;
 static int refuse(void) { return ++acquisition == fail_at; }
-static uint8_t *readback;
+static uint8_t *readback[2];
 static _Alignas(page) uint32_t packet[2][page / 4];
 static uint32_t pixels[bytes / 4];
 static enum fault { good, submit_error, stale, timeout, fence_error, reset_error, reset,
-                    release_error } fault;
-static unsigned maps, submits, fences, resets;
+                    map_source, map_destination, map_commands, rollback_source, rollback_destination,
+                    unmap_commands, unmap_destination, unmap_source, release_error } fault;
+static unsigned bound, active, maps, unmaps, submits, fences, resets;
+static int refused_map, refused_unmap, in_flight;
+static int failed_seal = -1;
 
 int amdgpu_device_initialize(int fd, uint32_t *major, uint32_t *minor, amdgpu_device_handle *out) {
     assert(fd == render_fd && render && !config && !device.live);
@@ -124,7 +138,7 @@ int amdgpu_cs_ctx_create(amdgpu_device_handle dev, amdgpu_context_handle *out) {
 
 int amdgpu_bo_alloc(amdgpu_device_handle dev, struct amdgpu_bo_alloc_request *r,
                     amdgpu_bo_handle *out) {
-    assert(dev == &device && device.live && next_slot <= commands);
+    assert(dev == &device && device.live && arena.live && next_slot < count);
     amdgpu_bo_handle b = &slots[next_slot++];
     assert(b->stage == empty && r->alloc_size == b->size && r->phys_alignment == page);
     int vram = b == &slots[source];
@@ -139,64 +153,101 @@ int amdgpu_bo_alloc(amdgpu_device_handle dev, struct amdgpu_bo_alloc_request *r,
 int amdgpu_va_range_alloc(amdgpu_device_handle dev, enum amdgpu_gpu_va_range type, uint64_t size,
                           uint64_t align, uint64_t base, uint64_t *address, amdgpu_va_handle *out,
                           uint64_t flags) {
-    amdgpu_bo_handle b = &slots[next_slot - 1];
-    assert(dev == &device && type == amdgpu_gpu_va_range_general && !base && !flags);
-    assert(b->stage == allocated && size == b->size && align == page);
+    assert(dev == &device && device.live && context.live && !arena.live && !next_slot);
+    assert(type == amdgpu_gpu_va_range_general && !base && !flags && size == extent && align == page);
     if (refuse()) return -1;
-    b->stage = reserved;
-    b->range.owner = b;
-    *out = &b->range;
-    *address = b->address;
+    arena.live = 1;
+    *out = &arena;
+    *address = arena.address;
     return 0;
 }
 
 int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t offset,
                         uint64_t size, uint64_t address, uint64_t flags, uint32_t op) {
-    assert(dev == &device && device.live && !offset && size == b->size && address == b->address);
+    assert(dev == &device && device.live && arena.live && context.live && !refused_unmap);
+    assert(lists[0].live && lists[1].live && !in_flight);
+    assert(!offset && size == b->size && address == arena.address + b->offset);
     if (op == AMDGPU_VA_OP_MAP) {
-        assert(b->stage == reserved);
+        assert(!refused_map);
+        if (!bound) active = submits & 1;
+        assert(b == member(active, bound));
+        assert(flags == (bound == 1 ? AMDGPU_VM_PAGE_WRITEABLE : AMDGPU_VM_PAGE_READABLE));
+        if ((fault == map_source && bound == 0) ||
+            ((fault == map_destination || fault == rollback_source) && bound == 1) ||
+            ((fault == map_commands || fault == rollback_destination) && bound == 2)) {
+            refused_map = 1;
+            return -1;
+        }
         ++maps;
-        assert(flags == (b == &slots[destination] ? AMDGPU_VM_PAGE_WRITEABLE : AMDGPU_VM_PAGE_READABLE));
-        if (refuse()) return -1;
-        b->stage = mapped;
-    } else {
-        assert(op == AMDGPU_VA_OP_UNMAP && b->stage == mapped && !flags);
-        b->stage = reserved;
+        ++bound;
+        return 0;
+    }
+    // A partial bind unwinds the acquired prefix. A submitted job can only
+    // unwind after a successful fence and a clean context check.
+    assert(op == AMDGPU_VA_OP_UNMAP && !flags && bound && b == member(active, bound - 1));
+    assert(refused_map || (submits && submits == fences && fences == resets));
+    if ((fault == unmap_commands && bound == 3) ||
+        ((fault == unmap_destination || fault == rollback_destination) && bound == 2) ||
+        ((fault == unmap_source || fault == rollback_source) && bound == 1)) {
+        refused_unmap = 1;
+        return -1;
+    }
+    ++unmaps;
+    if (!--bound && !refused_map) {
+        // Even a speculative read before the final successful unmap faults.
+        // Only the active destination can be read, until check_pixels seals it.
+        uint8_t *current = readback[active];
+        assert(!mprotect(current, bytes, PROT_READ | PROT_WRITE));
+        memset(current, submits, bytes);
+        assert(!mprotect(current, bytes, PROT_READ));
     }
     return 0;
 }
 
 int amdgpu_bo_cpu_map(amdgpu_bo_handle b, void **out) {
-    assert(b->stage == mapped && b != &slots[source]);
+    assert(b->stage == allocated && b != &slots[source] && !bound);
     if (refuse()) return -1;
-    if (b == &slots[destination]) {
-        // Any premature destination read, even one discarded later, faults the test.
-        readback = mmap(NULL, 2 * bytes, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-        assert(readback != MAP_FAILED);
-        *out = readback;
+    if (b->size == bytes) {
+        unsigned slot = b - &slots[destination0];
+        readback[slot] = mmap(NULL, bytes, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        assert(readback[slot] != MAP_FAILED);
+        *out = readback[slot];
     } else {
-        assert(!mprotect(packet, sizeof(packet), PROT_READ | PROT_WRITE));
-        memset(packet, 0xcd, sizeof(packet));
-        *out = packet;
+        unsigned slot = b - &slots[commands0];
+        assert(!mprotect(packet[slot], page, PROT_READ | PROT_WRITE));
+        memset(packet[slot], 0xcd, page);
+        *out = packet[slot];
     }
     b->stage = cpu;
     return 0;
 }
 
+static void check_packet(unsigned slot) {
+    uint64_t src = arena.address + slots[source].offset;
+    uint64_t dst = arena.address + slots[destination0 + slot].offset;
+    const uint32_t expected[] = {1, bytes - 1, 0, (uint32_t)src, src >> 32,
+                                 (uint32_t)dst, dst >> 32, 0};
+    assert(!memcmp(packet[slot], expected, sizeof(expected)));
+}
+
 int amdgpu_bo_list_create(amdgpu_device_handle dev, uint32_t count, amdgpu_bo_handle *handles,
                           uint8_t *priorities, amdgpu_bo_list_handle *out) {
-    assert(dev == &device && !list.live && count == 3 && !priorities);
-    for (int i = 0; i < 3; ++i) {
-        assert(handles[i] == &slots[i] && slots[i].stage == (i == destination ? cpu : mapped));
+    unsigned slot = lists[0].live;
+    assert(dev == &device && !lists[slot].live && count == 3 && !priorities && !bound);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(handles[i] == member(slot, i));
+        assert(handles[i]->stage == (i == 0 ? allocated : i == 1 ? cpu : sealed));
     }
+    check_packet(slot);
     if (refuse()) return -1;
-    *out = &list;
-    list.live = 1;
+    *out = &lists[slot];
+    lists[slot].live = 1;
     return 0;
 }
 
 int amdgpu_bo_export(amdgpu_bo_handle b, enum amdgpu_bo_handle_type type, uint32_t *out) {
-    assert(b == &slots[source] && list.live && type == amdgpu_bo_handle_type_dma_buf_fd);
+    assert(b == &slots[source] && lists[0].live && lists[1].live && !maps);
+    assert(type == amdgpu_bo_handle_type_dma_buf_fd);
     if (refuse()) return -1;
     *out = export_fd;
     return 0;
@@ -204,19 +255,17 @@ int amdgpu_bo_export(amdgpu_bo_handle b, enum amdgpu_bo_handle_type type, uint32
 
 int amdgpu_cs_submit(amdgpu_context_handle ctx, uint64_t flags, struct amdgpu_cs_request *r,
                      uint32_t count) {
-    const uint32_t expected[2][8] = {
-        {1, bytes - 1, 0, 0x1000, 1, 0xfff00000, 2, 0},
-        {1, bytes - 1, 0, 0x1000, 1, 0x00200000, 3, 0},
-    };
-    unsigned slot = submits & 1;
+    assert(!in_flight && bound == 3 && active == (submits & 1) && !refused_map);
+    assert(maps == (submits + 1) * 3 && unmaps == submits * 3);
     assert(ctx == &context && context.live && count == 1 && !flags && !r->flags);
     assert(r->ip_type == AMDGPU_HW_IP_DMA && !r->ip_instance && !r->ring);
-    assert(r->resources == &list && list.live && !r->number_of_dependencies && !r->dependencies);
+    assert(r->resources == &lists[active] && lists[active].live);
+    assert(!r->number_of_dependencies && !r->dependencies);
     assert(!r->fence_info.handle && !r->fence_info.offset && r->number_of_ibs == 1);
     assert(!r->ibs->flags && r->ibs->size == 8);
-    assert(r->ibs->ib_mc_address == slots[commands].address + slot * page);
-    for (int i = 0; i < 2; ++i)
-        assert(!memcmp(packet[i], expected[i], sizeof(expected[i])));
+    assert(r->ibs->ib_mc_address == arena.address + slots[commands0 + active].offset);
+    for (unsigned i = 0; i < 2; ++i) check_packet(i);
+    in_flight = 1;
     ++submits;
     r->seq_no = 100 + submits - (fault == stale);
     return fault == submit_error ? -1 : 0;
@@ -226,90 +275,98 @@ int amdgpu_cs_query_fence_status(struct amdgpu_cs_fence *f, uint64_t ns, uint64_
                                  uint32_t *done) {
     assert(f->context == &context && f->ip_type == AMDGPU_HW_IP_DMA && !f->ip_instance && !f->ring);
     assert(f->fence == 100 + submits && ns == 250000000 && !flags);
-    assert(++fences == submits);
+    assert(in_flight && ++fences == submits);
     *done = fault != timeout;
     return fault == fence_error ? -1 : 0;
 }
 
 int amdgpu_cs_query_reset_state2(amdgpu_context_handle ctx, uint64_t *flags) {
-    assert(ctx == &context && ++resets == fences);
+    assert(ctx == &context && in_flight && ++resets == fences);
     *flags = fault == reset;
     if (fault == reset_error) return -1;
-    if (!*flags) {
-        // Only the current slot becomes readable, and only after the fence
-        // and reset check. Reading the previous slot faults the fixture.
-        uint8_t *current = readback + ((submits - 1) & 1) * bytes;
-        assert(!mprotect(current, bytes, PROT_READ | PROT_WRITE));
-        memset(current, submits, bytes);
-        assert(!mprotect(current, bytes, PROT_READ));
-    }
+    if (!*flags) in_flight = 0;
     return 0;
 }
 
 int amdgpu_bo_cpu_unmap(amdgpu_bo_handle b) {
-    assert(b->stage == cpu);
-    if (b == &slots[destination]) assert(!munmap(readback, 2 * bytes));
-    else assert(!mprotect(packet, sizeof(packet), PROT_READ));
-    b->stage = mapped;
+    assert(b->stage == cpu && !bound);
+    if (b->size == bytes) {
+        assert(!munmap(readback[b - &slots[destination0]], bytes));
+        b->stage = allocated;
+    } else {
+        assert(!mprotect(packet[b - &slots[commands0]], page, PROT_READ));
+        b->stage = sealed;
+        // The CPU mapping has ended, but its acknowledgement was lost.
+        // A second attempt would fail the stage assertion above.
+        if (failed_seal >= 0 && b == &slots[commands0] + failed_seal) return -1;
+    }
     return 0;
 }
 
 int amdgpu_va_range_free(amdgpu_va_handle range) {
-    assert(range->owner->stage == reserved);
-    range->owner->stage = allocated;
+    assert(range == &arena && arena.live && !bound && !in_flight);
+    arena.live = 0;
     return 0;
 }
 
 int amdgpu_bo_free(amdgpu_bo_handle b) {
-    assert(b->stage == allocated);
+    assert(!bound && (b->stage == allocated || b->stage == sealed));
     b->stage = empty;
     return 0;
 }
 
 int amdgpu_bo_list_destroy(amdgpu_bo_list_handle l) {
-    assert(l == &list && list.live);
-    list.live = 0;
+    assert((l == &lists[0] || l == &lists[1]) && l->live && !bound);
+    l->live = 0;
     return fault == release_error ? -1 : 0;
 }
 
 int amdgpu_cs_ctx_free(amdgpu_context_handle ctx) {
-    assert(ctx == &context && context.live);
+    assert(ctx == &context && context.live && !bound);
     context.live = 0;
     return 0;
 }
 
 int amdgpu_device_deinitialize(amdgpu_device_handle dev) {
-    assert(dev == &device && device.live && !list.live && !context.live);
+    assert(dev == &device && device.live && !lists[0].live && !lists[1].live && !context.live);
     device.live = 0;
     return 0;
 }
 
 static void check_released(void) {
-    assert(!device.live && !context.live && !list.live && !render && !config);
-    for (int i = 0; i < 3; ++i) assert(slots[i].stage == empty);
+    assert(!device.live && !context.live && !render && !config && !arena.live);
+    assert(!lists[0].live && !lists[1].live && !bound && maps == unmaps);
+    for (int i = 0; i < count; ++i) assert(slots[i].stage == empty);
 }
 
-static void check_bad_range(enum slot slot, uint64_t address) {
-    uint64_t saved = slots[slot].address;
-    slots[slot].address = address;
+// Change one word between the actual Ny producer and the adapter at a
+// time. No corrupted descriptor or command may reach BO allocation.
+static int corrupt = -1;
+extern int64_t __real_exec_anomalous_vesper_radeon_sdma_emit(int64_t, int64_t);
+
+int64_t __wrap_exec_anomalous_vesper_radeon_sdma_emit(int64_t index, int64_t value) {
+    return __real_exec_anomalous_vesper_radeon_sdma_emit(index, value ^ (index == corrupt));
+}
+
+static void check_bad_range(uint64_t address) {
+    arena.address = address;
     next_slot = 0;
     assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
-    assert(!maps && !submits);
+    assert(!next_slot && !maps && !submits);
     check_released();
-    slots[slot].address = saved;
 }
 
 // Refuse each acquisition in order, from device discovery through DMA-BUF export.
 static void check_open(void) {
-    // Cross-slot aliases that independent per-packet checks would miss.
-    check_bad_range(commands, slots[destination].address - page);
-    check_bad_range(commands, slots[destination].address + 2 * bytes - page);
-    check_bad_range(destination, slots[source].address - 2 * bytes + page);
-    check_bad_range(source, slots[commands].address + page);
-    check_bad_range(source, 0);
-    check_bad_range(source, slots[source].address + 1);
-    check_bad_range(destination, (UINT64_C(1) << 48) - bytes);
-    check_bad_range(commands, UINT64_MAX - page + 1);
+    const uint64_t limit = UINT64_C(1) << 48;
+    check_bad_range(0);
+    check_bad_range(1);
+    check_bad_range(limit - extent + page); // Only the final guard would overflow.
+    check_bad_range(limit);
+    check_bad_range(UINT64_MAX - page + 1);
+    for (corrupt = 0; corrupt < 36; ++corrupt) check_bad_range(limit - extent);
+    corrupt = -1;
+    arena.address = limit - extent;
     for (fail_at = 1; ; ++fail_at) {
         next_slot = acquisition = 0;
         int fd = exec_anomalous_vesper_radeon_sdma_open(node, bytes);
@@ -331,7 +388,7 @@ static const uint32_t logical[2][8] = {
 
 static void check_pixels(unsigned value) {
     for (size_t i = 0; i < bytes / 4; ++i) assert(pixels[i] == value * 0x01010101u);
-    assert(!mprotect(readback, 2 * bytes, PROT_NONE));
+    for (unsigned i = 0; i < 2; ++i) assert(!mprotect(readback[i], bytes, PROT_NONE));
 }
 
 static void check_ticket(unsigned sequence) {
@@ -358,6 +415,7 @@ static void check_ticket(unsigned sequence) {
     assert(exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, words));
     memset(words, 0, sizeof(words));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, logical[slot]));
+    assert(!bound && maps == 3 * submits && unmaps == maps);
 }
 
 static void check_copy(enum fault failure) {
@@ -378,46 +436,75 @@ static void check_copy(enum fault failure) {
     int complete = fault == good || fault == release_error;
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == complete);
     check_pixels(complete ? 4 : 3);
-    assert(fences == (fault == submit_error || fault == stale ? 3u : 4u));
-    assert(resets == (complete || fault == reset_error || fault == reset ? 4u : 3u));
+    int bind_failure = fault >= map_source && fault <= rollback_destination;
+    int revoke_failure = fault >= rollback_source && fault <= unmap_source;
+    assert(refused_map == bind_failure && refused_unmap == revoke_failure);
+    assert(submits == (bind_failure ? 3u : 4u));
+    assert(fences == (fault == submit_error || fault == stale ? 3u : submits));
+    assert(resets == (fault == timeout || fault == fence_error ? 3u : fences));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(2, 1, logical[1]));
-    assert(submits == 4);
+    if (complete || (bind_failure && !revoke_failure)) {
+        assert(!bound && maps == unmaps);
+    } else {
+        assert(bound && bound == maps - unmaps);
+    }
     if (complete) {
         check_ticket(3);
         assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
         check_pixels(5);
     }
     exec_anomalous_vesper_radeon_sdma_close();
-    if (complete) check_released();
-    else {
-        // An uncertain submission stays pinned until process exit.
-        assert(render && device.live && context.live && list.live);
-        assert(slots[source].stage == mapped && slots[destination].stage == cpu && slots[commands].stage == mapped);
+    if (complete || (bind_failure && !revoke_failure)) {
+        check_released();
+    } else {
+        // Never retry a failed revocation, free the VA or touch a BO whose
+        // submission or mapping is uncertain, even on a second close.
+        exec_anomalous_vesper_radeon_sdma_close();
+        assert(render && device.live && context.live && arena.live && bound);
+        assert(lists[0].live && lists[1].live && slots[source].stage == allocated);
+        for (unsigned i = 0; i < 2; ++i) {
+            assert(slots[destination0 + i].stage == cpu && slots[commands0 + i].stage == sealed);
+        }
+        assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
     }
     assert(exec_anomalous_vesper_radeon_sdma_stopping() == (fault == release_error));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
-    if (fault != good) assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    if (fault == release_error) assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+}
+
+static void check_failed_seal(int slot) {
+    failed_seal = slot;
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    assert(slots[commands0 + slot].stage == sealed);
+    assert(!maps && !submits && !lists[0].live && !lists[1].live);
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    exec_anomalous_vesper_radeon_sdma_close();
+    assert(arena.live && device.live && context.live && render);
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
 }
 
 int main(void) {
     // A pending fence or failed teardown deliberately poisons the renderer.
     // Start the next case with a fresh copy of the production static state.
-    const char *names[] = {"open", "success", "submit error", "stale fence", "timeout",
-                           "fence error", "reset error", "reset", "teardown error"};
-    for (int i = -1; i <= release_error; ++i) {
+    const char *names[] = {"seal first", "seal second", "open", "success", "submit error", "stale fence", "timeout",
+                           "fence error", "reset error", "reset", "map source", "map destination",
+                           "map commands", "rollback source", "rollback destination", "unmap commands",
+                           "unmap destination", "unmap source", "teardown error"};
+    for (int i = -3; i <= release_error; ++i) {
         pid_t pid = fork();
         assert(pid >= 0);
         if (!pid) {
-            if (i < 0) check_open();
+            if (i < -1) check_failed_seal(i + 3);
+            else if (i < 0) check_open();
             else check_copy(i);
             _exit(0);
         }
         int status;
         assert(waitpid(pid, &status, 0) == pid);
         if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-            fprintf(stderr, "SDMA fixture %s failed (wait status %d)\n", names[i + 1], status);
+            fprintf(stderr, "SDMA fixture %s failed (wait status %d)\n", names[i + 3], status);
             return 1;
         }
     }

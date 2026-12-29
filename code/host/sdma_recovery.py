@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Check guest replay after the test renderer loses a completed fence."""
+"""Check guest replay after a lost fence or mapping release confirmation."""
 import importlib.util
 import json
 import os
@@ -15,10 +15,10 @@ spec.loader.exec_module(bridge)
 guest = bridge.uniscreen
 
 
-def exec_anomalous_vesper_radeon_sdma_recovery(vm, queue=None):
+def exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue=None):
     def capture(name, *marks):
         mode = "radeon" if queue else "cpu"
-        return vm.screen(f"sdma-{mode}-{name}", *marks)
+        return vm.screen(f"{prefix}-{mode}-{name}", *marks)
 
     def check_response(sequence, status):
         header = struct.unpack("<3I", os.pread(fd, 12, 16))
@@ -37,7 +37,7 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, queue=None):
     if queue:
         vm.wait('"event":"workspace.queue_retired"')
         if process.wait(timeout=15) != 1:
-            raise RuntimeError("the renderer must exit on a failed fence")
+            raise RuntimeError("the renderer must exit on unconfirmed SDMA completion or revocation")
         check_response(2, 2)
     tab = (518, 31, 0xAA4635)
     frames = [first, capture("replay", tab, guest.first_card)]
@@ -55,16 +55,19 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, queue=None):
                   if '"event":"workspace.queue_' in line]
         if ([event["event"] for event in events] != [
                 "workspace.queue_ready", "workspace.queue_complete", "workspace.queue_retired"]
-                or events[1]["sequence"] != 1 or events[2]["reason"] != "refused"):
+                or events[1]["sequence"] != 1 or events[1]["sdma_slot"] != 0
+                or events[2]["reason"] != "refused"):
             raise RuntimeError(f"unexpected queue lifecycle {events}")
     return frames
 
 
 if __name__ == "__main__":
+    binary = Path(sys.argv[1])
+    prefix = "sdma-revoke" if binary.name == "queue-revoke-test" else "sdma"
     with guest.boot(bridge.image) as vm:
-        expected = exec_anomalous_vesper_radeon_sdma_recovery(vm)
-    with bridge.exec_anomalous_uniscreen_queue_renderer(Path(sys.argv[1]), "smoke") as queue:
+        expected = exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix)
+    with bridge.exec_anomalous_uniscreen_queue_renderer(binary, "smoke") as queue:
         with bridge.exec_anomalous_uniscreen_queue_boot(queue[1]) as vm:
-            if exec_anomalous_vesper_radeon_sdma_recovery(vm, queue) != expected:
+            if exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue) != expected:
                 raise RuntimeError("SDMA refusal scanout differs from the CPU desktop")
     print("SDMA refusal preserved the last payload and matched five CPU scanouts")
