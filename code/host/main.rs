@@ -245,7 +245,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let Some(backend) = renderer::open(!check, software) else {
+    let Some(backend) = renderer::open(!check, software, false) else {
         std::process::exit(1)
     };
     if (&raw const exec_anomalous_vesper_radeon_strings_start).addr()

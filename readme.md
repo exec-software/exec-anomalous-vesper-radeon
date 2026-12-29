@@ -5,6 +5,7 @@ Driver repositories use `exec-anomalous-vesper-<project>`. The first target is t
 Radeon 8060S. This pre-alpha provides native **device discovery** and
 a **hosted GPU compositor** for the Uniscreen desktop. On Linux, it can
 render either the linked desktop or a live scene from Anomalous in QEMU.
+For queued scenes the final paint shader packs the RGB8 frame the guest consumes.
 
 The [freestanding Ny classifier](code/vesper/radeon.ny) accepts a bounded PCI
 observation from the kernel. A QEMU guest can identify its virtual display
@@ -120,6 +121,13 @@ Input and desktop state live in QEMU. The kernel submits a scene over a
 private, size-sealed 4 MiB shared region. The Linux renderer returns
 1024 × 768 RGB8 pixels to the guest. The host retains the physical GPU
 and the guest retains its virtual display. Close the QEMU window to stop.
+
+The [final paint pass](docs/adr/0016-pack-queue-rgb-in-the-paint-shader.md)
+writes RGB8 in queue order and stores alpha separately for verification.
+The host can publish the checked RGB words without a second pixel buffer.
+Blur inputs and the linked desktop keep their interleaved RGBA format.
+The private readback remains 3 MiB. Only the 2.25 MiB RGB prefix enters
+the shared region.
 
 Both headless targets check startup and refusals, compare each result with
 the CPU rasterizer, then check QEMU scanout and recovery from a paused

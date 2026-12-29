@@ -75,8 +75,12 @@ class Queue(unittest.TestCase):
                     self.assertIn(b"size-sealed", result.stderr)
 
     @contextmanager
-    def online(self):
-        env = dict(os.environ, ANOMALOUS_RADEON_QUEUE_VERIFY="1")
+    def online(self, verify=True):
+        env = os.environ.copy()
+        if verify:
+            env["ANOMALOUS_RADEON_QUEUE_VERIFY"] = "1"
+        else:
+            env.pop("ANOMALOUS_RADEON_QUEUE_VERIFY", None)
         if reference:
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         backend = "queue-reference" if reference else "queue"
@@ -190,6 +194,42 @@ class Queue(unittest.TestCase):
             self.assertEqual(out, b"Vesper queue ready\n")
             self.assertIn(b"Vesper queue verified sequence 1", err)
             self.assertIn(b"Vesper queue verified sequence 2", err)
+
+    def test_rgb_word_boundaries(self):
+        # Each four-pixel group crosses three queue words. Give each pixel
+        # a distinct colour at both edges of adjacent rows and both ends
+        # of the frame. The expected image uses only RGB byte offsets.
+        guard = bytes(range(41, 73))
+        end = frame + 1024 * 768 * 3
+        for verify in (False, True):
+            with self.subTest(verify=verify), self.online(verify) as (process, fd):
+                os.pwrite(fd, guard, frame - len(guard))
+                os.pwrite(fd, guard, end)
+                for sequence, width in enumerate((4, 8, 4), 1):
+                    records = [rectangle]
+                    expected = bytearray(colour * (1024 * 768))
+                    for y in (0, 1, 766, 767):
+                        for start in (0, 1024 - width):
+                            for x in range(start, start + width):
+                                rgb = bytes((x & 255, y & 255, (17 * x + 31 * y + sequence) & 255))
+                                records.append(struct.pack("<4h3sB", x, y, x + 1, y + 1, rgb, 0))
+                                offset = (y * 1024 + x) * 3
+                                expected[offset:offset + 3] = rgb
+                    submit(fd, sequence, b"".join(records), ops=len(records))
+                    self.await_word(process, fd, 20, sequence)
+                    self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
+                    self.assertEqual(os.pread(fd, len(guard), frame - len(guard)), guard)
+                    self.assertEqual(os.pread(fd, len(guard), end), guard)
+                    self.assertTrue(os.pread(fd, len(expected), frame) == expected,
+                                    f"incorrect RGB output for sequence {sequence}, width {width}")
+                # Retire with a skipped sequence so both modes have flushed their logs.
+                submit(fd, 5, rectangle)
+                _, err = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 1, err)
+                self.assertEqual(os.pread(fd, 8, 20), struct.pack("<2I", 5, 2))
+                self.assertTrue(os.pread(fd, len(expected), frame) == expected)
+                self.assertIn(b"Vesper queue final paint packs RGB8", err)
+                self.assertEqual(err.count(b"Vesper queue verified sequence "), 3 if verify else 0)
 
     def test_refusals(self):
         glyph = struct.pack("<4h3sB", 10, 48, 96, 168, colour, ord("A"))

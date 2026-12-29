@@ -35,6 +35,10 @@ const transfer_tag: u32 = if cfg!(vesper_sdma_va) {
 };
 const records_start: usize = 4096;
 const pixels_start: usize = 32768;
+// The final paint pass writes RGB8 first, followed by a private alpha
+// plane. Only the RGB prefix belongs to VRQ1.
+const rgb_words: usize = width * height * 3 / 4;
+const _: () = assert!(width % 4 == 0);
 const record_size: usize = 12;
 const layer_limit: usize = 24;
 const _: () = assert!(records_start + (capacity + layer_limit) * record_size <= pixels_start);
@@ -185,14 +189,11 @@ impl queue {
         Ok(())
     }
 
-    fn complete(&self, sequence: u32, rgb: Option<&[u8]>) {
-        if let Some(bytes) = rgb {
-            assert_eq!(bytes.len(), width * height * 3);
-            for (i, word) in bytes.chunks_exact(4).enumerate() {
-                self.store(
-                    pixels_start + 4 * i,
-                    u32::from_le_bytes(word.try_into().unwrap()),
-                );
+    fn complete(&self, sequence: u32, rgb: Option<&[u32]>) {
+        if let Some(words) = rgb {
+            assert_eq!(words.len(), rgb_words);
+            for (i, &word) in words.iter().enumerate() {
+                self.store(pixels_start + 4 * i, word);
             }
         }
         #[cfg(vesper_sdma)]
@@ -210,7 +211,6 @@ impl queue {
 struct compositor {
     packet: scene::packet,
     pixels: Vec<u32>,
-    rgb: Vec<u8>,
     verify: bool,
 }
 
@@ -228,13 +228,17 @@ impl compositor {
         if !renderer::draw(&self.packet, Some(&mut self.pixels)) {
             return Err("scene composition or readback failed");
         }
-        for (&pixel, dst) in self.pixels.iter().zip(self.rgb.chunks_exact_mut(3)) {
-            dst.copy_from_slice(&pixel.to_le_bytes()[..3]);
-        }
         if self.verify {
-            let mut matches = self.pixels.iter().all(|pixel| pixel >> 24 == 255);
+            // Compare the actual packed output with independently rasterized
+            // RGB8 rows before publishing a single shared word.
+            let (rgb, alpha) = self.pixels.split_at(rgb_words);
+            let mut matches = alpha.iter().all(|&word| word == u32::MAX);
             layers.rows(ops, |y, row| {
-                matches &= self.rgb[y * width * 3..(y + 1) * width * 3] == row[..];
+                const stride: usize = width * 3 / 4;
+                matches &= rgb[y * stride..(y + 1) * stride]
+                    .iter()
+                    .zip(row.chunks_exact(4))
+                    .all(|(word, bytes)| word.to_le_bytes() == bytes);
             });
             if !matches {
                 return Err("GPU output differs from workspace rasterizer");
@@ -248,7 +252,6 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
     let mut device = compositor {
         packet: scene::packet::default(),
         pixels: vec![0; width * height],
-        rgb: vec![0; width * height * 3],
         verify: std::env::var_os("ANOMALOUS_RADEON_QUEUE_VERIFY").as_deref() == Some("1".as_ref()),
     };
     shared.publish(provider);
@@ -313,7 +316,7 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
             shared.store(144, ib as u32);
             shared.store(148, (ib >> 32) as u32);
         }
-        shared.complete(sequence, Some(&device.rgb));
+        shared.complete(sequence, Some(&device.pixels[..rgb_words]));
         if device.verify {
             eprintln!("Vesper queue verified sequence {sequence}");
         }
@@ -334,7 +337,7 @@ fn main() -> Result<(), &'static str> {
         .filter(|_| args.next().is_none())
         .ok_or("expected one inherited descriptor")?;
     let shared = queue::open(fd).ok_or("expected a fresh, size-sealed 4 MiB queue")?;
-    let backend = renderer::open(false, software).ok_or("renderer unavailable")?;
+    let backend = renderer::open(false, software, true).ok_or("renderer unavailable")?;
     let result = serve(shared, backend as u32 + 2);
     renderer::close();
     result

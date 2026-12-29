@@ -12,6 +12,7 @@ unsafe extern "C" {
         roots: *const u32,
         window: i32,
         software: i32,
+        queue_rgb: i32,
     ) -> i32;
     fn exec_anomalous_vesper_radeon_draw(
         commands: *const u32,
@@ -26,7 +27,7 @@ unsafe extern "C" {
     fn exec_anomalous_vesper_radeon_close();
 }
 
-pub fn open(window: bool, software: bool) -> Option<i32> {
+pub fn open(window: bool, software: bool, queue_rgb: bool) -> Option<i32> {
     let paint = concat!(include_str!("paint.comp"), "\0");
     let blur = concat!(include_str!("blur.comp"), "\0");
     // SAFETY: these NUL-terminated fixed programs and 193 roots are static.
@@ -37,6 +38,7 @@ pub fn open(window: bool, software: bool) -> Option<i32> {
             raster::gradient_roots().as_ptr(),
             i32::from(window),
             i32::from(software),
+            i32::from(queue_rgb),
         )
     };
     if backend != if software { 2 } else { 1 } {
