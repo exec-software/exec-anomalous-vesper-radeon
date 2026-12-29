@@ -105,6 +105,7 @@ static enum fault { good, submit_error, stale, timeout, fence_error, reset_error
                     unmap_commands, unmap_destination, unmap_source, release_error } fault;
 static unsigned bound, active, maps, unmaps, submits, fences, resets;
 static int refused_map, refused_unmap, in_flight;
+static int failed_seal = -1;
 
 int amdgpu_device_initialize(int fd, uint32_t *major, uint32_t *minor, amdgpu_device_handle *out) {
     assert(fd == render_fd && render && !config && !device.live);
@@ -295,6 +296,9 @@ int amdgpu_bo_cpu_unmap(amdgpu_bo_handle b) {
     } else {
         assert(!mprotect(packet[b - &slots[commands0]], page, PROT_READ));
         b->stage = sealed;
+        // The CPU mapping has ended, but its acknowledgement was lost.
+        // A second attempt would fail the stage assertion above.
+        if (failed_seal >= 0 && b == &slots[commands0] + failed_seal) return -1;
     }
     return 0;
 }
@@ -470,25 +474,37 @@ static void check_copy(enum fault failure) {
     if (fault == release_error) assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
 }
 
+static void check_failed_seal(int slot) {
+    failed_seal = slot;
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    assert(slots[commands0 + slot].stage == sealed);
+    assert(!maps && !submits && !lists[0].live && !lists[1].live);
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    exec_anomalous_vesper_radeon_sdma_close();
+    assert(arena.live && device.live && context.live && render);
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+}
+
 int main(void) {
     // A pending fence or failed teardown deliberately poisons the renderer.
     // Start the next case with a fresh copy of the production static state.
-    const char *names[] = {"open", "success", "submit error", "stale fence", "timeout",
+    const char *names[] = {"seal first", "seal second", "open", "success", "submit error", "stale fence", "timeout",
                            "fence error", "reset error", "reset", "map source", "map destination",
                            "map commands", "rollback source", "rollback destination", "unmap commands",
                            "unmap destination", "unmap source", "teardown error"};
-    for (int i = -1; i <= release_error; ++i) {
+    for (int i = -3; i <= release_error; ++i) {
         pid_t pid = fork();
         assert(pid >= 0);
         if (!pid) {
-            if (i < 0) check_open();
+            if (i < -1) check_failed_seal(i + 3);
+            else if (i < 0) check_open();
             else check_copy(i);
             _exit(0);
         }
         int status;
         assert(waitpid(pid, &status, 0) == pid);
         if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-            fprintf(stderr, "SDMA fixture %s failed (wait status %d)\n", names[i + 1], status);
+            fprintf(stderr, "SDMA fixture %s failed (wait status %d)\n", names[i + 3], status);
             return 1;
         }
     }

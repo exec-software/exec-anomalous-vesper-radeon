@@ -37,7 +37,9 @@ The [Linux adapter](../../code/host/sdma.c) checks all 36 words before
 allocating buffer objects. Each slot has its own destination, sealed
 command page and three-object submission list. Only the source is shared
 between lists. GL keeps its own imported output binding. CPU mappings
-of the command pages end before the first submission.
+of the command pages end before the first submission. An uncertain CPU
+unmap during setup stops startup and leaves the reservation for process
+exit. Retrying that unmap could release the same mapping twice.
 
 1. Check the guest request and consume the one-use ticket. Startup uses
    the same mapping path for two distinct full-frame clears.

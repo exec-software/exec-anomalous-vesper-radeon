@@ -192,7 +192,12 @@ static int sdma_buffers(void) {
         struct readback *slot = &sdma.slots[i];
         if (!sdma_allocate(&slot->commands)) return 0;
         memcpy(slot->commands.cpu, slot->frozen, sizeof(slot->frozen));
-        if (amdgpu_bo_cpu_unmap(slot->commands.bo)) return 0;
+        if (amdgpu_bo_cpu_unmap(slot->commands.bo)) {
+            // CPU access may already be gone. Do not retry the unmap
+            // during startup cleanup or allow a second open in this process.
+            sdma.pending = revoking;
+            return 0;
+        }
         slot->commands.cpu = NULL;
     }
     for (unsigned i = 0; i < slot_count; ++i) {
