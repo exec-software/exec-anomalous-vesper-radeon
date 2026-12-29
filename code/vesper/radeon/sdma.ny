@@ -113,3 +113,52 @@ pub fn exec_anomalous_vesper_radeon_sdma_plan_word(
   let ib = exec_anomalous_vesper_radeon_sdma_plan_address(base, 3 + slot, frame)
   return exec_anomalous_vesper_radeon_sdma_word((index - 20) & 7, src, dst, frame, ib)
 end fn
+
+# The three active roles are the source, destination and command page.
+# SDM1 uses their logical starts directly. SDM2 translates byte spans
+# within these same ranges before the guest encodes the copy.
+pub fn exec_anomalous_vesper_radeon_sdma_logical(slot: i64, role: i64) -> i64
+  if slot < 0 then return -1 end if
+  if slot > 1 then return -1 end if
+  if role == 0 then return 0x10000000 end if
+  if role == 1 then return 0x20000000 + slot * 0x400000 end if
+  if role == 2 then return 0x30000000 + slot * 4096 end if
+  return -1
+end fn
+
+# Project just the active three descriptors from the guarded plan.
+# The GPU virtual aperture is fixed by the SDM2 profile.
+pub fn exec_anomalous_vesper_radeon_sdma_mapping_word(slot: i64, index: i64) -> i64
+  if slot < 0 then return -1 end if
+  if slot > 1 then return -1 end if
+  if index < 0 then return -1 end if
+  if index >= 12 then return -1 end if
+  let mut at = index
+  if index >= 4 then at = at + 4 * slot end if
+  if index >= 8 then at = at + 4 end if
+  return exec_anomalous_vesper_radeon_sdma_plan_word(at, 0x200000000, 0x908000, 0x300000)
+end fn
+
+pub fn exec_anomalous_vesper_radeon_sdma_translate(
+  slot: i64,
+  role: i64,
+  logical: i64,
+  bytes: i64,
+  access: i64
+) -> i64
+  let start = exec_anomalous_vesper_radeon_sdma_logical(slot, role)
+  if start < 0 then return -1 end if
+  if logical < start then return -1 end if
+  if bytes <= 0 then return -1 end if
+  let at = role * 4
+  let size = exec_anomalous_vesper_radeon_sdma_mapping_word(slot, at + 2)
+  if bytes > size then return -1 end if
+  # Subtract only after checking both operands. Neither the logical end
+  # nor an unchecked offset is ever added to a GPU virtual address.
+  let offset = logical - start
+  if offset > size - bytes then return -1 end if
+  if access != exec_anomalous_vesper_radeon_sdma_mapping_word(slot, at + 3) then return -1 end if
+  let low = exec_anomalous_vesper_radeon_sdma_mapping_word(slot, at)
+  let high = exec_anomalous_vesper_radeon_sdma_mapping_word(slot, at + 1)
+  return (high << 32) + low + offset
+end fn

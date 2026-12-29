@@ -29,3 +29,10 @@ reserve the complete range before allocating any buffer objects. Keep
 reservation, GPU mappings and CPU mappings separate in failure tests.
 The CPU fixture must keep both destinations inaccessible until the last
 successful unmap, including the source unmap after a completed fence.
+
+For [SDM2](../docs/adr/0013-translate-sdma-addresses-in-the-guest.md), keep
+the requested GPU address exact. Reserve before the queue is advertised.
+Install the private checked guest packet only after both startup copies
+have been retired. The 124-byte workspace header and the shared VRQ1
+header have different offsets. Check the command address in addition to
+the slot when exercising a failed fence or revocation.

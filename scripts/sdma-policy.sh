@@ -48,12 +48,25 @@ nyrt_fail U
 nyrt_profile_site U
 SYMBOLS
 if [[ $1 == build ]]; then
+    mkdir -p -- "$(dirname -- "$2")"
     cp -- "$work/sdma.o" "$2"
     exit 0
 fi
 
 compile smoke
 "$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$work/smoke.nil"
+
+# Run the same translation boundaries in native code, including overflow
+# inputs that must be rejected before arithmetic on the supplied span.
+"$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
+    -o "$work/smoke.o" "$work/smoke.nil"
+cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/smoke.o" \
+    "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/smoke" <<'C'
+#include <stdint.h>
+extern int32_t __ny_entry(void);
+int main(void) { return __ny_entry(); }
+C
+"$work/smoke"
 
 # Link the exact production object to fake callbacks. Check the complete
 # native ABI without giving the fixture access to a command submission API.
@@ -185,36 +198,69 @@ int main(void) {
 C
 "$work/policy"
 
-# Exercise the exact two logical commands and every early callback refusal.
+# Verify the guest import contract and both packet profiles. Refuse each
+# callback in turn. A denied stream must stop without emitting another word.
 compile guest
 "$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
     -o "$work/guest.o" "$work/guest.nil"
+nm -g --format=posix "$work/guest.o" | awk '{print $1, $2}' | sort >"$work/guest-symbols"
+diff -u - "$work/guest-symbols" <<'SYMBOLS'
+__ny_entry T
+exec_anomalous_vesper_radeon_sdma_guest_emit U
+exec_anomalous_vesper_radeon_sdma_guest_mode U
+nyrt_abi_version U
+nyrt_context_begin U
+nyrt_context_end U
+nyrt_fail U
+nyrt_profile_site U
+SYMBOLS
 cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/guest.o" \
     "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/guest" <<'C'
 #include <stdint.h>
 #include <stdlib.h>
 
 extern int32_t __ny_entry(void);
-static int64_t count, stop;
+static int64_t mode, queries, count, stop;
+static const uint32_t logical[16] = {
+    1, 0x2fffff, 0, 0x10000000, 0, 0x20000000, 0, 0,
+    1, 0x2fffff, 0, 0x10000000, 0, 0x20400000, 0, 0
+};
+static const uint32_t translated[40] = {
+    1, 0x2fffff, 0, 0x1000, 2, 0x302000, 2, 0,
+    0x1000, 2, 0x300000, 1, 0x302000, 2, 0x300000, 2, 0x904000, 2, 4096, 1,
+    1, 0x2fffff, 0, 0x1000, 2, 0x603000, 2, 0,
+    0x1000, 2, 0x300000, 1, 0x603000, 2, 0x300000, 2, 0x906000, 2, 4096, 1
+};
+
+int64_t exec_anomalous_vesper_radeon_sdma_guest_mode(void) {
+    if (++queries != 1 || count) abort();
+    return mode;
+}
 
 int64_t exec_anomalous_vesper_radeon_sdma_guest_emit(int64_t index, int64_t value) {
-    const uint32_t expected[16] = {
-        1, 0x2fffff, 0, 0x10000000, 0, 0x20000000, 0, 0,
-        1, 0x2fffff, 0, 0x10000000, 0, 0x20400000, 0, 0
-    };
-    if (index != count || index >= 16 || value != expected[index]) abort();
+    if (queries != 1 || index != count || (mode != 5 && mode != 6)) abort();
+    if (index >= (mode == 5 ? 16 : 40) || value != (mode == 5 ? logical : translated)[index]) abort();
     if (index == stop) return 0;
     ++count;
     return 1;
 }
 
 int main(void) {
-    for (stop = 0; stop <= 16; ++stop) {
-        count = 0;
-        if (__ny_entry() != (stop == 16 ? 0 : 2) || count != stop) return 1;
+    const int64_t invalid[] = {INT64_MIN, -1, 0, 3, 4, 7, 0x100000006, INT64_MAX};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        mode = invalid[i];
+        queries = count = 0;
+        if (__ny_entry() != 1 || queries != 1 || count) return 1;
+    }
+    for (mode = 5; mode <= 6; ++mode) {
+        int64_t limit = mode == 5 ? 16 : 40;
+        for (stop = 0; stop <= limit; ++stop) {
+            queries = count = 0;
+            if (__ny_entry() != (stop == limit ? 0 : 2) || queries != 1 || count != stop) return 1;
+        }
     }
     return 0;
 }
 C
 "$work/guest"
-echo "Vesper SDMA policy passed strict VM, guarded layout, native adapter and guest slot checks"
+echo "Vesper SDMA policy passed strict VM, guarded layout, native adapter and SDM1/SDM2 guest checks"

@@ -47,6 +47,9 @@ int __wrap_amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle bo,
         gpu = dev;
         base = address - offsets[0];
         require(base && !(base % 4096) && base <= (UINT64_C(1) << 48) - 0x908000);
+#ifdef VESPER_SDMA_VA
+        require(base == UINT64_C(0x200000000));
+#endif
     }
     require(dev && dev == gpu && bo && !offset && address == base + offsets[index]);
     require(bytes == (role == 2 ? 4096 : 0x300000));

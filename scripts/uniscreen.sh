@@ -4,17 +4,19 @@
 # Run from the assembled Anomalous root after building the matching image.
 set -euo pipefail
 usage() {
-    echo "expected run, check, reference, queue-run, queue-smoke, queue-reference, sdma-run or sdma-smoke" >&2
+    echo "expected run, check, reference, queue-run, queue-smoke, queue-reference, sdma-run, sdma-smoke, sdma-va-run or sdma-va-smoke" >&2
     exit 2
 }
 [[ $# == 1 ]] || usage
 module=input
 sdma=0
+guest_va=0
 mode=$1
 case "$1" in
     run|check) ;;
     reference) export LIBGL_ALWAYS_SOFTWARE=1 ;;
     queue-run|queue-smoke|queue-reference) module=queue ;;
+    sdma-va-run|sdma-va-smoke) module=queue; sdma=1; guest_va=1; mode="queue-${1#sdma-va-}" ;;
     sdma-run|sdma-smoke) module=queue; sdma=1; mode="queue-${1#sdma-}" ;;
     *) usage ;;
 esac
@@ -41,12 +43,16 @@ read -r -a libs <<<"$(pkg-config --libs "${packages[@]}")"
 flags=(--edition 2024 -Dwarnings -Copt-level=3 -Cpanic=abort)
 extra=()
 if (( sdma )); then
-    if [[ $1 == sdma-smoke ]]; then
+    if [[ $mode == queue-smoke ]] && (( sdma )); then
         NIL_SDK="$PWD/runtime" "$host/../../scripts/sdma-test.sh"
     fi
     # Use the same checked freestanding SDK and archive as the booted image.
     NIL_SDK="$PWD/runtime" "$host/../../scripts/sdma-policy.sh" build "$work/policy.o"
     cflags+=(-DVESPER_SDMA)
+    if (( guest_va )); then
+        cflags+=(-DVESPER_SDMA_VA)
+        flags+=(--cfg vesper_sdma_va)
+    fi
     cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma.c" -o "$work/sdma.o"
     extra=(--cfg vesper_sdma -Crelocation-model=static -Clink-arg="$work/sdma.o"
            -Clink-arg="$work/policy.o" -Clink-arg="$runtime")
@@ -63,7 +69,7 @@ if [[ $module == queue ]]; then
             "${libs[@]/#/-Clink-arg=}" "$@"
     }
     build_queue_renderer -o "$work/queue-host"
-    if [[ $1 == sdma-smoke ]]; then
+    if [[ $mode == queue-smoke ]] && (( sdma )); then
         cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma_fence_test.c" -o "$work/fence.o"
         build_queue_renderer -Clink-arg="$work/fence.o" -Clink-arg=-Wl,--wrap=amdgpu_cs_query_fence_status \
             -o "$work/queue-fence-test"
@@ -84,7 +90,9 @@ if [[ $module == queue ]]; then
         python3 -B "$host/queue_test.py" "${1#queue-}" "$work/queue-host"
     fi
     options=()
-    if (( sdma )); then options+=(--require-sdma); fi
+    if (( guest_va )); then options+=(--require-sdma-va)
+    elif (( sdma )); then options+=(--require-sdma)
+    fi
     python3 -B scripts/uniscreen-queue.py "${mode#queue-}" "$work/queue-host" "${options[@]}"
     exit
 fi

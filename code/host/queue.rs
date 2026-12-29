@@ -23,7 +23,12 @@ const magic: u32 = u32::from_le_bytes(*b"VRQ1");
 const request: usize = 16;
 const completion: usize = 20;
 const status: usize = 24;
-const transfer_tag: u32 = if cfg!(vesper_sdma) {
+const header_bytes: usize = if cfg!(vesper_sdma_va) { 152 } else { 96 };
+#[cfg(vesper_sdma)]
+const request_words: usize = if cfg!(vesper_sdma_va) { 22 } else { 10 };
+const transfer_tag: u32 = if cfg!(vesper_sdma_va) {
+    u32::from_le_bytes(*b"SDM2")
+} else if cfg!(vesper_sdma) {
     u32::from_le_bytes(*b"SDM1")
 } else {
     0
@@ -39,11 +44,17 @@ unsafe extern "C" {
     #[cfg(vesper_sdma)]
     fn exec_anomalous_vesper_radeon_sdma_stopping() -> i32;
     #[cfg(vesper_sdma)]
+    #[cfg_attr(
+        vesper_sdma_va,
+        link_name = "exec_anomalous_vesper_radeon_sdma_prepare_va"
+    )]
     fn exec_anomalous_vesper_radeon_sdma_prepare(
         sequence: u32,
         slot: u32,
         words: *const u32,
     ) -> i32;
+    #[cfg(vesper_sdma_va)]
+    fn exec_anomalous_vesper_radeon_sdma_receipt_va(sequence: u32) -> u64;
     fn exec_anomalous_vesper_radeon_queue_map(fd: i32, size: usize) -> *mut AtomicU32;
     fn exec_anomalous_vesper_radeon_queue_unmap(base: *mut AtomicU32, size: usize);
 }
@@ -62,7 +73,7 @@ impl queue {
         // SAFETY: the Linux adapter checks the descriptor, size and seals.
         let base = unsafe { exec_anomalous_vesper_radeon_queue_map(fd, region_size) };
         let shared = Self(NonNull::new(base)?);
-        (0..96)
+        (0..header_bytes)
             .step_by(4)
             .all(|at| shared.load(at) == 0)
             .then_some(shared)
@@ -130,22 +141,41 @@ impl queue {
     }
 
     #[cfg(vesper_sdma)]
-    fn transfer(&self) -> [u32; 10] {
-        std::array::from_fn(|i| self.load(48 + i * 4))
+    fn transfer(&self) -> [u32; request_words] {
+        // The two existing receipt words at 88 and 92 are host-owned.
+        // Copy the VA mapping records following them into private scratch.
+        std::array::from_fn(|i| {
+            self.load(if i < 10 {
+                48 + i * 4
+            } else {
+                96 + (i - 10) * 4
+            })
+        })
     }
 
     #[cfg(vesper_sdma)]
-    fn prepare(&self, last: u32, sequence: u32, transfer: &[u32; 10]) -> Result<(), &'static str> {
+    fn receipt(&self, last: u32, ib: u64) -> bool {
         let prior = if last == 0 { 0 } else { 1 + ((last - 1) & 1) };
-        if transfer[0] != sequence
-            || self.load(88) != last
-            || self.load(92) != prior
-            || self.next() != sequence
-        {
+        self.load(88) == last
+            && self.load(92) == prior
+            && (!cfg!(vesper_sdma_va)
+                || (self.load(144) == ib as u32 && self.load(148) == (ib >> 32) as u32))
+    }
+
+    #[cfg(vesper_sdma)]
+    fn prepare(
+        &self,
+        last: u32,
+        ib: u64,
+        sequence: u32,
+        transfer: &[u32; request_words],
+    ) -> Result<(), &'static str> {
+        if transfer[0] != sequence || !self.receipt(last, ib) || self.next() != sequence {
             return Err("stale SDMA transfer");
         }
         // SAFETY: This is a private, checked-length snapshot. The adapter
-        // validates all eight words synchronously and retains no pointer.
+        // checks eight packet words and, in SDM2, twelve mapping words.
+        // Both entry points finish synchronously and retain no pointer.
         if unsafe {
             exec_anomalous_vesper_radeon_sdma_prepare(sequence, transfer[1], transfer[2..].as_ptr())
         } != 1
@@ -227,6 +257,10 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
         .flush()
         .map_err(|_| "ready signal failed")?;
     let mut last = 0;
+    #[cfg(vesper_sdma_va)]
+    let mut ib = 0u64;
+    #[cfg(all(vesper_sdma, not(vesper_sdma_va)))]
+    let ib = 0u64;
     loop {
         // SAFETY: The SDMA bridge reads only its sig_atomic_t stop flag.
         // Finish any in-flight submission before closing the owned mappings.
@@ -246,7 +280,7 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
             .ok_or("invalid request")
             .and_then(|(layers, ops)| {
                 #[cfg(vesper_sdma)]
-                shared.prepare(last, sequence, &transfer)?;
+                shared.prepare(last, ib, sequence, &transfer)?;
                 device.render(&layers, &ops)
             });
         if let Err(reason) = result {
@@ -254,13 +288,30 @@ fn serve(shared: queue, provider: u32) -> Result<(), &'static str> {
             return Err(reason);
         }
         #[cfg(vesper_sdma)]
-        if shared.transfer() != transfer || shared.load(28) != transfer_tag {
+        if shared.transfer() != transfer
+            || shared.load(28) != transfer_tag
+            || !shared.receipt(last, ib)
+            || shared.load(completion) != last
+        {
             shared.complete(sequence, None);
             return Err("SDMA transfer changed during rendering");
         }
         if shared.next() != sequence {
             shared.complete(sequence, None);
             return Err("request changed during rendering");
+        }
+        #[cfg(vesper_sdma_va)]
+        {
+            // SAFETY: The single-owner adapter returns a scalar only for
+            // the completed ticket after fence, reset and revocation checks.
+            ib = unsafe { exec_anomalous_vesper_radeon_sdma_receipt_va(sequence) };
+            let requested = u64::from(transfer[18]) | (u64::from(transfer[19]) << 32);
+            if ib == 0 || ib != requested {
+                shared.complete(sequence, None);
+                return Err("wrong SDMA command page");
+            }
+            shared.store(144, ib as u32);
+            shared.store(148, (ib >> 32) as u32);
         }
         shared.complete(sequence, Some(&device.rgb));
         if device.verify {
