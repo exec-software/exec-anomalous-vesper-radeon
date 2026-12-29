@@ -76,6 +76,15 @@ static struct amdgpu_bo_list { int live; } lists[2];
 // leave one guard page at each end and between every pair of objects.
 static struct amdgpu_va { int live; uint64_t address; } arena = {.address = 0x2ffa00000};
 enum { extent = 0x908000 };
+static const uint64_t guest_base = UINT64_C(0x200000000);
+static int guest_va, refuse_fixed, fixed_requests;
+// Wire images independent of the adapter and its host Ny plan.
+static const uint32_t guest[2][20] = {
+    {1, bytes - 1, 0, 0x1000, 2, 0x302000, 2, 0,
+     0x1000, 2, bytes, 1, 0x302000, 2, bytes, 2, 0x904000, 2, page, 1},
+    {1, bytes - 1, 0, 0x1000, 2, 0x603000, 2, 0,
+     0x1000, 2, bytes, 1, 0x603000, 2, bytes, 2, 0x906000, 2, page, 1},
+};
 enum stage { empty, allocated, cpu, sealed };
 enum slot { source, destination0, destination1, commands0, commands1, count };
 static struct amdgpu_bo {
@@ -106,6 +115,19 @@ static enum fault { good, submit_error, stale, timeout, fence_error, reset_error
 static unsigned bound, active, maps, unmaps, submits, fences, resets;
 static int refused_map, refused_unmap, in_flight;
 static int failed_seal = -1;
+static int refuse_install, install_attempts[2], install_seals[2];
+static uint32_t *guest_input;
+
+// A receipt names only the most recent completed guest transfer. In
+// particular, callbacks during the next transfer must see neither address.
+static void check_receipt(unsigned sequence) {
+    for (unsigned i = 0; i <= 5; ++i) {
+        uint64_t expected = guest_va && i && i == sequence
+            ? guest_base + guest[(i - 1) & 1][16] : 0;
+        assert(exec_anomalous_vesper_radeon_sdma_receipt_va(i) == expected);
+    }
+    assert(!exec_anomalous_vesper_radeon_sdma_receipt_va(UINT32_MAX));
+}
 
 int amdgpu_device_initialize(int fd, uint32_t *major, uint32_t *minor, amdgpu_device_handle *out) {
     assert(fd == render_fd && render && !config && !device.live);
@@ -154,7 +176,12 @@ int amdgpu_va_range_alloc(amdgpu_device_handle dev, enum amdgpu_gpu_va_range typ
                           uint64_t align, uint64_t base, uint64_t *address, amdgpu_va_handle *out,
                           uint64_t flags) {
     assert(dev == &device && device.live && context.live && !arena.live && !next_slot);
-    assert(type == amdgpu_gpu_va_range_general && !base && !flags && size == extent && align == page);
+    assert(type == amdgpu_gpu_va_range_general && !flags && size == extent && align == page);
+    assert(base == (guest_va ? guest_base : 0));
+    if (guest_va) {
+        ++fixed_requests;
+        if (refuse_fixed) return -1;
+    }
     if (refuse()) return -1;
     arena.live = 1;
     *out = &arena;
@@ -164,6 +191,7 @@ int amdgpu_va_range_alloc(amdgpu_device_handle dev, enum amdgpu_gpu_va_range typ
 
 int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t offset,
                         uint64_t size, uint64_t address, uint64_t flags, uint32_t op) {
+    check_receipt(0);
     assert(dev == &device && device.live && arena.live && context.live && !refused_unmap);
     assert(lists[0].live && lists[1].live && !in_flight);
     assert(!offset && size == b->size && address == arena.address + b->offset);
@@ -205,7 +233,21 @@ int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t o
 }
 
 int amdgpu_bo_cpu_map(amdgpu_bo_handle b, void **out) {
-    assert(b->stage == allocated && b != &slots[source] && !bound);
+    assert(b != &slots[source] && !bound);
+    if (b->stage == sealed) {
+        assert(guest_va && guest_input && b->size == page);
+        unsigned slot = b - &slots[commands0];
+        assert(slot < 2 && submits == 2 + slot && resets == submits && !in_flight);
+        assert(maps == unmaps && lists[0].live && lists[1].live);
+        assert(++install_attempts[slot] == 1);
+        check_receipt(0);
+        if (refuse_install) return -1;
+        // Change the caller's memory after validation and discard the probe
+        // contents below. Only the private ticket snapshot can be installed.
+        memset(guest_input, 0, sizeof(guest[slot]));
+    } else {
+        assert(b->stage == allocated);
+    }
     if (refuse()) return -1;
     if (b->size == bytes) {
         unsigned slot = b - &slots[destination0];
@@ -255,6 +297,7 @@ int amdgpu_bo_export(amdgpu_bo_handle b, enum amdgpu_bo_handle_type type, uint32
 
 int amdgpu_cs_submit(amdgpu_context_handle ctx, uint64_t flags, struct amdgpu_cs_request *r,
                      uint32_t count) {
+    check_receipt(0);
     assert(!in_flight && bound == 3 && active == (submits & 1) && !refused_map);
     assert(maps == (submits + 1) * 3 && unmaps == submits * 3);
     assert(ctx == &context && context.live && count == 1 && !flags && !r->flags);
@@ -264,6 +307,10 @@ int amdgpu_cs_submit(amdgpu_context_handle ctx, uint64_t flags, struct amdgpu_cs
     assert(!r->fence_info.handle && !r->fence_info.offset && r->number_of_ibs == 1);
     assert(!r->ibs->flags && r->ibs->size == 8);
     assert(r->ibs->ib_mc_address == arena.address + slots[commands0 + active].offset);
+    if (guest_va && submits >= 2) {
+        assert(install_seals[active] == 1 && slots[commands0 + active].stage == sealed);
+        assert(!memcmp(packet[active], guest[active], 8 * sizeof(uint32_t)));
+    }
     for (unsigned i = 0; i < 2; ++i) check_packet(i);
     in_flight = 1;
     ++submits;
@@ -273,6 +320,7 @@ int amdgpu_cs_submit(amdgpu_context_handle ctx, uint64_t flags, struct amdgpu_cs
 
 int amdgpu_cs_query_fence_status(struct amdgpu_cs_fence *f, uint64_t ns, uint64_t flags,
                                  uint32_t *done) {
+    check_receipt(0);
     assert(f->context == &context && f->ip_type == AMDGPU_HW_IP_DMA && !f->ip_instance && !f->ring);
     assert(f->fence == 100 + submits && ns == 250000000 && !flags);
     assert(in_flight && ++fences == submits);
@@ -281,6 +329,7 @@ int amdgpu_cs_query_fence_status(struct amdgpu_cs_fence *f, uint64_t ns, uint64_
 }
 
 int amdgpu_cs_query_reset_state2(amdgpu_context_handle ctx, uint64_t *flags) {
+    check_receipt(0);
     assert(ctx == &context && in_flight && ++resets == fences);
     *flags = fault == reset;
     if (fault == reset_error) return -1;
@@ -294,7 +343,15 @@ int amdgpu_bo_cpu_unmap(amdgpu_bo_handle b) {
         assert(!munmap(readback[b - &slots[destination0]], bytes));
         b->stage = allocated;
     } else {
-        assert(!mprotect(packet[b - &slots[commands0]], page, PROT_READ));
+        unsigned slot = b - &slots[commands0];
+        if (install_attempts[slot]) {
+            assert(guest_input && ++install_seals[slot] == 1);
+            assert(!memcmp(packet[slot], guest[slot], 8 * sizeof(uint32_t)));
+            // The mapping records following the IB are never instructions.
+            for (unsigned i = 8; i < 20; ++i) assert(packet[slot][i] == 0xcdcdcdcd);
+            check_receipt(0);
+        }
+        assert(!mprotect(packet[slot], page, PROT_READ));
         b->stage = sealed;
         // The CPU mapping has ended, but its acknowledgement was lost.
         // A second attempt would fail the stage assertion above.
@@ -391,9 +448,61 @@ static void check_pixels(unsigned value) {
     for (unsigned i = 0; i < 2; ++i) assert(!mprotect(readback[i], bytes, PROT_NONE));
 }
 
+static int prepare_guest(unsigned sequence) {
+    unsigned slot = (sequence - 1) & 1;
+    uint32_t words[20];
+    memcpy(words, guest[slot], sizeof(words));
+    guest_input = words;
+    int accepted = exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, words);
+    guest_input = NULL;
+    memset(words, 0, sizeof(words));
+    check_receipt(0);
+    assert(!bound && maps == unmaps && maps == 3 * submits);
+    return accepted;
+}
+
+static void check_ticket_va(unsigned sequence) {
+    unsigned slot = (sequence - 1) & 1;
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, logical[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(0, slot, guest[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, NULL));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence + 2, slot, guest[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(UINT32_MAX, slot, guest[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot ^ 1, guest[slot ^ 1]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, UINT32_MAX, guest[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, guest[slot ^ 1]));
+    if (sequence > 2)
+        assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence - 2, slot, guest[slot]));
+    for (unsigned i = 0; i < 20; ++i) {
+        uint32_t words[20];
+        memcpy(words, guest[slot], sizeof(words));
+        words[i] ^= 1;
+        assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, words));
+    }
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    assert(submits == sequence + 1 && prepare_guest(sequence));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, guest[slot]));
+    assert(install_attempts[slot] == 1 && install_seals[slot] == 1);
+    // Losing the current ticket to a malformed copy must not resurrect
+    // the previous receipt. A replacement ticket reuses the sealed page.
+    if (sequence == 2) {
+        assert(!exec_anomalous_vesper_radeon_sdma_copy(NULL, bytes));
+        check_receipt(0);
+        assert(prepare_guest(sequence));
+        assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes - 4));
+        check_receipt(0);
+        assert(prepare_guest(sequence));
+    }
+}
+
 static void check_ticket(unsigned sequence) {
+    if (guest_va) {
+        check_ticket_va(sequence);
+        return;
+    }
     unsigned slot = (sequence - 1) & 1;
     uint32_t words[8];
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, guest[slot]));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(0, slot, logical[slot]));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, NULL));
@@ -418,24 +527,37 @@ static void check_ticket(unsigned sequence) {
     assert(!bound && maps == 3 * submits && unmaps == maps);
 }
 
-static void check_copy(enum fault failure) {
-    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == export_fd);
+static void check_startup(void) {
+    int fd = guest_va ? exec_anomalous_vesper_radeon_sdma_open_va(node, bytes)
+                      : exec_anomalous_vesper_radeon_sdma_open(node, bytes);
+    assert(fd == export_fd);
+    check_receipt(0);
     assert(!exec_anomalous_vesper_radeon_sdma_copy(NULL, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes - 4));
     for (unsigned i = 0; i < 2; ++i) {
         assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
+        assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(1, 0, guest[0]));
         assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
         check_pixels(i + 1);
+        check_receipt(0);
+        assert(!install_attempts[0] && !install_attempts[1]);
     }
+}
+
+static void check_copy(enum fault failure) {
+    check_startup();
     check_ticket(1);
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
     check_pixels(3);
+    check_receipt(1);
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(1, 0, guest[0]));
     check_ticket(2);
     fault = failure;
     int complete = fault == good || fault == release_error;
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == complete);
     check_pixels(complete ? 4 : 3);
+    check_receipt(complete ? 2 : 0);
     int bind_failure = fault >= map_source && fault <= rollback_destination;
     int revoke_failure = fault >= rollback_source && fault <= unmap_source;
     assert(refused_map == bind_failure && refused_unmap == revoke_failure);
@@ -445,6 +567,7 @@ static void check_copy(enum fault failure) {
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(2, 1, logical[1]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(2, 1, guest[1]));
     if (complete || (bind_failure && !revoke_failure)) {
         assert(!bound && maps == unmaps);
     } else {
@@ -454,8 +577,16 @@ static void check_copy(enum fault failure) {
         check_ticket(3);
         assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
         check_pixels(5);
+        check_receipt(3);
+        if (guest_va) {
+            check_ticket(4);
+            assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+            check_pixels(6);
+            check_receipt(4);
+        }
     }
     exec_anomalous_vesper_radeon_sdma_close();
+    check_receipt(0);
     if (complete || (bind_failure && !revoke_failure)) {
         check_released();
     } else {
@@ -485,18 +616,78 @@ static void check_failed_seal(int slot) {
     assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
 }
 
-int main(void) {
+static void check_fixed_open(void) {
+    refuse_fixed = 1;
+    assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
+    assert(fixed_requests == 1 && !next_slot && !maps && !submits);
+    check_released();
+    refuse_fixed = 0;
+    arena.address = guest_base + page; // Aligned, otherwise usable, but relocated.
+    assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
+    assert(fixed_requests == 2 && !next_slot && !maps && !submits);
+    check_released();
+    // Even a coincidental match of the host arena and every packet word
+    // does not authorize the VA protocol on a logical renderer.
+    arena.address = guest_base;
+    guest_va = 0;
+    check_startup();
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(1, 0, guest[0]));
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    check_receipt(0);
+    exec_anomalous_vesper_radeon_sdma_close();
+    check_released();
+}
+
+static void check_install_failure(int slot, int lost_unmap) {
+    check_startup();
+    if (slot) {
+        assert(prepare_guest(1));
+        assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+        check_pixels(3);
+        check_receipt(1);
+    }
+    if (lost_unmap) failed_seal = slot;
+    else refuse_install = 1;
+    assert(!prepare_guest(slot + 1));
+    assert(install_attempts[slot] == 1 && install_seals[slot] == lost_unmap);
+    assert(slots[commands0 + slot].stage == sealed);
+    assert(!prepare_guest(slot + 1));
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    assert(submits == 2u + slot && maps == 3 * submits && unmaps == maps);
+    check_pixels(submits);
+    check_receipt(0);
+    exec_anomalous_vesper_radeon_sdma_close();
+    exec_anomalous_vesper_radeon_sdma_close();
+    if (lost_unmap) {
+        assert(render && device.live && context.live && arena.live);
+        assert(lists[0].live && lists[1].live && slots[source].stage == allocated);
+        for (unsigned i = 0; i < 2; ++i)
+            assert(slots[destination0 + i].stage == cpu && slots[commands0 + i].stage == sealed);
+        assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
+        assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    } else {
+        check_released();
+    }
+    check_receipt(0);
+}
+
+static int check_profile(int va) {
     // A pending fence or failed teardown deliberately poisons the renderer.
     // Start the next case with a fresh copy of the production static state.
-    const char *names[] = {"seal first", "seal second", "open", "success", "submit error", "stale fence", "timeout",
+    const char *names[] = {"install map first", "install map second", "seal first", "seal second",
+                           "open", "success", "submit error", "stale fence", "timeout",
                            "fence error", "reset error", "reset", "map source", "map destination",
                            "map commands", "rollback source", "rollback destination", "unmap commands",
                            "unmap destination", "unmap source", "teardown error"};
-    for (int i = -3; i <= release_error; ++i) {
+    for (int i = va ? -5 : -3; i <= release_error; ++i) {
         pid_t pid = fork();
         assert(pid >= 0);
         if (!pid) {
-            if (i < -1) check_failed_seal(i + 3);
+            guest_va = va;
+            if (va) arena.address = guest_base;
+            if (va && i < -1) check_install_failure((i + 5) & 1, i >= -3);
+            else if (i < -1) check_failed_seal(i + 3);
+            else if (va && i < 0) check_fixed_open();
             else if (i < 0) check_open();
             else check_copy(i);
             _exit(0);
@@ -504,9 +695,13 @@ int main(void) {
         int status;
         assert(waitpid(pid, &status, 0) == pid);
         if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-            fprintf(stderr, "SDMA fixture %s failed (wait status %d)\n", names[i + 3], status);
+            fprintf(stderr, "SDM%d fixture %s failed (wait status %d)\n", va + 1, names[i + 5], status);
             return 1;
         }
     }
     return 0;
+}
+
+int main(void) {
+    return check_profile(0) || check_profile(1);
 }

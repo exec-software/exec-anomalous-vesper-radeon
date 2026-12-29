@@ -19,6 +19,9 @@
 - [Per-copy mappings](adr/0012-scope-radeon-mappings-to-a-copy.md)
   planned by freestanding Ny. Five separate objects share one guarded VA
   reservation. The host removes all three active mappings before readback.
+- [Guest address translation](adr/0013-translate-sdma-addresses-in-the-guest.md)
+  with exact GPU virtual addresses, verbatim packet installation and
+  command-page receipts in the optional SDM2 profile.
 
 ## Before native GPU rendering
 

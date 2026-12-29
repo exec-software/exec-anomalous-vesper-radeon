@@ -128,6 +128,59 @@ fn exec_anomalous_vesper_radeon_sdma_test_plan() -> i64
   return 0
 end fn
 
+fn exec_anomalous_vesper_radeon_sdma_test_translation() -> i64
+  let huge = 0x7fffffffffffffff
+  let mut slot: i64 = 0
+  while slot < 2 do
+    let mut role: i64 = 0
+    while role < 3 do
+      let mut start = 0x10000000
+      let mut gpu = 0x200001000
+      let mut size = 0x300000
+      let mut access = 1
+      if role == 1 then
+        start = 0x20000000 + slot * 0x400000
+        gpu = 0x200302000 + slot * 0x301000
+        access = 2
+      end if
+      if role == 2 then
+        start = 0x30000000 + slot * 4096
+        gpu = 0x200904000 + slot * 8192
+        size = 4096
+      end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, size, access) != gpu then return 100 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start + 1, size - 1, access) != gpu + 1 then return 101 end if
+      let last = start + size - 1
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, last, 1, access) != gpu + size - 1 then return 102 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, last, 2, access) != -1 then return 103 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start - 1, 1, access) != -1 then return 104 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, last + 1, 1, access) != -1 then return 105 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, size, 3 - access) != -1 then return 106 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, 1, 3) != -1 then return 107 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, 0, access) != -1 then return 108 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, -1, access) != -1 then return 109 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, start, huge, access) != -1 then return 110 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, huge, size, access) != -1 then return 111 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, -huge, size, access) != -1 then return 112 end if
+      if exec_anomalous_vesper_radeon_sdma_translate(slot, role, gpu, size, access) != -1 then return 113 end if
+      if role != 0 then
+        if exec_anomalous_vesper_radeon_sdma_translate(1 - slot, role, start, size, access) != -1 then return 114 end if
+      end if
+      role = role + 1
+    end while
+    slot = slot + 1
+  end while
+  if exec_anomalous_vesper_radeon_sdma_translate(-1, 0, 0x10000000, 1, 1) != -1 then return 115 end if
+  if exec_anomalous_vesper_radeon_sdma_translate(2, 0, 0x10000000, 1, 1) != -1 then return 116 end if
+  if exec_anomalous_vesper_radeon_sdma_translate(0, huge, 0x10000000, 1, 1) != -1 then return 117 end if
+  if exec_anomalous_vesper_radeon_sdma_translate(1, -1, 0x10000000, 1, 1) != -1 then return 118 end if
+  if exec_anomalous_vesper_radeon_sdma_mapping_word(0, -1) != -1 then return 119 end if
+  if exec_anomalous_vesper_radeon_sdma_mapping_word(1, 12) != -1 then return 120 end if
+  if exec_anomalous_vesper_radeon_sdma_mapping_word(huge, 4) != -1 then return 121 end if
+  if exec_anomalous_vesper_radeon_sdma_mapping_word(-1, 0) != -1 then return 122 end if
+  return 0
+end fn
+
 fn main() -> i64
   let profile = exec_anomalous_vesper_radeon_sdma_test_profile()
   if profile != 0 then return profile end if
@@ -135,5 +188,7 @@ fn main() -> i64
   if words != 0 then return words end if
   let ranges = exec_anomalous_vesper_radeon_sdma_test_ranges()
   if ranges != 0 then return ranges end if
-  return exec_anomalous_vesper_radeon_sdma_test_plan()
+  let plan = exec_anomalous_vesper_radeon_sdma_test_plan()
+  if plan != 0 then return plan end if
+  return exec_anomalous_vesper_radeon_sdma_test_translation()
 end fn

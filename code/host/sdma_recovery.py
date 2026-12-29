@@ -25,6 +25,8 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue=None):
         # Frame two must never acquire a successful completion receipt.
         if os.pread(fd, 8, 88) != struct.pack("<2I", 1, 1):
             raise RuntimeError("lost or incorrectly advanced SDMA receipt")
+        if guest_va and os.pread(fd, 8, 144) != struct.pack("<Q", 0x200904000):
+            raise RuntimeError("lost or incorrectly advanced SDMA command page")
         if header != (sequence, sequence, status) or os.pread(fd, len(first), 32768) != first:
             raise RuntimeError(f"unexpected SDMA response or changed RGB payload at {header}")
 
@@ -32,6 +34,7 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue=None):
     first = capture("desktop", guest.first_card, guest.workspace_tab)
     if queue:
         process, fd, _ = queue
+        guest_va = os.pread(fd, 4, 28) == b"SDM2"
         check_response(1, 1)
     vm.key("tab")
     if queue:
@@ -56,6 +59,7 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue=None):
         if ([event["event"] for event in events] != [
                 "workspace.queue_ready", "workspace.queue_complete", "workspace.queue_retired"]
                 or events[1]["sequence"] != 1 or events[1]["sdma_slot"] != 0
+                or (guest_va and events[1].get("sdma_ib") != 0x200904000)
                 or events[2]["reason"] != "refused"):
             raise RuntimeError(f"unexpected queue lifecycle {events}")
     return frames

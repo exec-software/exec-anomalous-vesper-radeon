@@ -171,7 +171,11 @@ static int radeon_sdma_output(void) {
         !epoxy_has_gl_extension("GL_EXT_memory_object") ||
         !eglQueryDisplayAttribEXT(device.display, EGL_DEVICE_EXT, &handle) || !handle) return 0;
     const char *node = eglQueryDeviceStringEXT((EGLDeviceEXT)handle, EGL_DRM_RENDER_NODE_FILE_EXT);
+#ifdef VESPER_SDMA_VA
+    int fd = exec_anomalous_vesper_radeon_sdma_open_va(node, frame_bytes);
+#else
     int fd = exec_anomalous_vesper_radeon_sdma_open(node, frame_bytes);
+#endif
     if (fd < 0) return 0;
     GLuint memory = 0;
     glCreateMemoryObjectsEXT(1, &memory);

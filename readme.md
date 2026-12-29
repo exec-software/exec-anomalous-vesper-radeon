@@ -118,6 +118,13 @@ selected command page are mapped for SDMA. The CPU reads the result after
 all three mappings have been removed. OpenGL still runs the compute shaders.
 Linux amdgpu owns the physical GPU and implements the mapping operations.
 
+The [guest VA profile](docs/adr/0013-translate-sdma-addresses-in-the-guest.md)
+also resolves the final GPU virtual addresses in the booted workspace.
+The adapter reserves the exact range, verifies every word and installs
+the guest packet without relocation. A completed frame reports the
+submitted command page as `sdma_ib`. If that reservation is unavailable,
+use the original SDMA target with host-selected addresses.
+
 With `NIL_SDK` set, run `./scripts/sdma-policy.sh smoke` for the strict VM
 and native packet and memory layout checks. With libdrm and libdrm_amdgpu development
 headers installed, run `./scripts/sdma-test.sh` for simulated failures.
@@ -132,9 +139,11 @@ Run these commands from the assembled OS root.
 ./djinn run -- vesper-sdma-policy-smoke
 ./djinn run -- uniscreen-sdma-smoke
 ./djinn run -- uniscreen-sdma-run
+./djinn run -- uniscreen-sdma-va-smoke
+./djinn run -- uniscreen-sdma-va-run
 ```
 
-The smoke target checks recovery in two separate test renderers.
+Each SDMA smoke target checks recovery in two separate test renderers.
 One withholds a fence result. The other withholds the final unmap result.
 Each expected error must be followed by five matching CPU scanouts.
 The ordinary renderer then verifies two full copies before guest startup.
