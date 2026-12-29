@@ -4,6 +4,7 @@ module vesper.radeon.sdma_entry
 
 import vesper.radeon
 import vesper.radeon.sdma
+import vesper.radeon.sdma_transfer
 
 @interop("host")
 fn exec_anomalous_vesper_radeon_sdma_input(index: i64) -> i64
@@ -13,8 +14,32 @@ end fn
 fn exec_anomalous_vesper_radeon_sdma_emit(index: i64, value: i64) -> i64
 end fn
 
-# The adapter supplies an immutable snapshot. It must discard any partial
-# response and may submit only after a successful return from this entry.
+@interop("host")
+fn exec_anomalous_vesper_radeon_sdma_operate(action: i64, slot: i64) -> i64
+end fn
+
+# Only the adapter sees handles and CPU pointers. A failed operation may
+# require releases, but those releases can never turn failure into success.
+fn exec_anomalous_vesper_radeon_sdma_transfer(
+  completed: i64,
+  ticket: i64,
+  bytes: i64,
+  slot: i64
+) -> i64
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(completed, ticket, bytes, slot) != 1 then return 2 end if
+  let mut action: i64 = 1
+  let mut rollback: i64 = 0
+  while action > 0 do
+    let result = exec_anomalous_vesper_radeon_sdma_operate(action, slot)
+    action = exec_anomalous_vesper_radeon_sdma_transfer_next(action, result, rollback)
+    if result != 1 then rollback = 1 end if
+  end while
+  if action != 0 then return 4 end if
+  return 0
+end fn
+
+# Inputs are an immutable snapshot. Only transfer mode can issue operations.
+# The adapter must discard partial plans or staged pixels on failure.
 fn main() -> i64
   let device = exec_anomalous_vesper_radeon_probe(
     exec_anomalous_vesper_radeon_sdma_input(0), exec_anomalous_vesper_radeon_sdma_input(1),
@@ -30,6 +55,10 @@ fn main() -> i64
   let bytes = exec_anomalous_vesper_radeon_sdma_input(12)
   let ib = exec_anomalous_vesper_radeon_sdma_input(13)
   let mode = exec_anomalous_vesper_radeon_sdma_input(14)
+  if mode == 2 then
+    # Transfer mode reuses the four packet fields for ownership metadata.
+    return exec_anomalous_vesper_radeon_sdma_transfer(src, dst, bytes, ib)
+  end if
   if mode == 1 then
     # Plan mode uses words 10 and 11 for the reservation base and extent.
     # The planner assigns both command pages. An external IB is invalid.

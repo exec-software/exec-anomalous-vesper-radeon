@@ -76,15 +76,24 @@ if [[ $module == queue ]]; then
         python3 -B "$host/sdma_recovery.py" "$work/queue-fence-test" 2>&1 | tee "$work/fence.log"
         grep -Fxq 'Vesper test withheld the fourth completed SDMA fence' "$work/fence.log"
 
-        # Instrument only this executable. The fence test and the ordinary
-        # renderer use the real mapping API without any injection switch.
-        cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" -c "$host/sdma_revoke_test.c" -o "$work/revoke.o"
-        build_queue_renderer -Clink-arg="$work/revoke.o" \
-            -Clink-arg=-Wl,--wrap=amdgpu_bo_va_op_raw -Clink-arg=-Wl,--wrap=amdgpu_cs_submit \
-            -Clink-arg=-Wl,--wrap=amdgpu_cs_query_fence_status -Clink-arg=-Wl,--wrap=amdgpu_cs_query_reset_state2 \
-            -o "$work/queue-revoke-test"
-        python3 -B "$host/sdma_recovery.py" "$work/queue-revoke-test" 2>&1 | tee "$work/revoke.log"
+        # Separate test binaries withhold the fourth successful GPU or
+        # CPU unmap. Neither mapping hook enters the ordinary renderer.
+        for fault in revoke cpu-revoke; do
+            inject=()
+            if [[ $fault == cpu-revoke ]]; then inject=(-DVESPER_TEST_CPU_REVOKE); fi
+            cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" "${inject[@]}" \
+                -c "$host/sdma_revoke_test.c" -o "$work/$fault.o"
+            build_queue_renderer -Clink-arg="$work/$fault.o" \
+                -Clink-arg=-Wl,--wrap=amdgpu_bo_va_op_raw -Clink-arg=-Wl,--wrap=amdgpu_cs_submit \
+                -Clink-arg=-Wl,--wrap=amdgpu_cs_query_fence_status -Clink-arg=-Wl,--wrap=amdgpu_cs_query_reset_state2 \
+                -Clink-arg=-Wl,--wrap=amdgpu_bo_cpu_map -Clink-arg=-Wl,--wrap=amdgpu_bo_cpu_unmap \
+                -o "$work/queue-$fault-test"
+            python3 -B "$host/sdma_recovery.py" "$work/queue-$fault-test" 2>&1 | tee "$work/$fault.log"
+            grep -Fxq 'Vesper SDMA uncertain revocation, deferring cleanup to process exit' "$work/$fault.log"
+        done
         grep -Fxq 'Vesper test withheld the fourth completed SDMA revocation' "$work/revoke.log"
+        grep -Fxq 'Vesper test withheld the fourth completed SDMA CPU revocation' "$work/cpu-revoke.log"
+        grep -Fxq 'Vesper SDMA CPU mapping revocation failed' "$work/cpu-revoke.log"
     fi
     if [[ $mode != queue-run ]]; then
         python3 -B "$host/queue_test.py" "${1#queue-}" "$work/queue-host"

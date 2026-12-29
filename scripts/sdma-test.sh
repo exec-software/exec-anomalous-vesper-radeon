@@ -19,10 +19,10 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie "${cflags[@]}" -U_FORTIFY_SOURCE \
     "$root/code/host/sdma.c" "$root/code/host/sdma_test.c" "$work/policy.o" \
     "$sdk/nillib/native/libnilruntime_freestanding.a" \
     -Wl,--wrap=open,--wrap=close,--wrap=fstat,--wrap=pread \
-    -Wl,--wrap=exec_anomalous_vesper_radeon_sdma_emit -o "$work/test"
+    -Wl,--wrap=exec_anomalous_vesper_radeon_sdma_emit,--wrap=__ny_entry -o "$work/test"
 ulimit -c 0
 if ! "$work/test" 2>"$work/log"; then
     cat "$work/log" >&2
     exit 1
 fi
-echo "Vesper SDMA adapter passed guarded allocation, packet, fence, revocation and teardown checks (simulated DRM)"
+echo "Vesper SDMA adapter passed guarded allocation, transfer ordering, fence, GPU and CPU revocation and teardown checks (simulated DRM)"

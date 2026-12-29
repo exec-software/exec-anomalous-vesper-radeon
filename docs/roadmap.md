@@ -22,6 +22,9 @@
 - [Guest address translation](adr/0013-translate-sdma-addresses-in-the-guest.md)
   with exact GPU virtual addresses, verbatim packet installation and
   command-page receipts in the optional SDM2 profile.
+- [Ny transfer sequencing](adr/0015-drive-readback-lifetime-in-ny.md)
+  for both SDMA profiles. Each CPU readback mapping lasts one copy.
+  A lost CPU release acknowledgement retires the renderer before publication.
 
 ## Before native GPU rendering
 

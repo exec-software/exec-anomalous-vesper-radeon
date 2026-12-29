@@ -122,6 +122,7 @@ class Queue(unittest.TestCase):
             if guest_va:
                 self.assertIn(b"Vesper SDMA guest VA reserved, relocation disabled", err)
             self.assertIn(b"Vesper SDMA guarded arena, per-copy mappings enabled", err)
+            self.assertIn(b"Vesper SDMA Ny lifecycle, per-copy CPU mappings enabled", err)
             self.assertIn(b"Vesper SDMA 6.1.1 ready, two full copies verified", err)
             self.assertIn(b"Vesper SDMA completed 6 copies", err)
             self.assertIn(b"Vesper SDMA teardown complete", err)
