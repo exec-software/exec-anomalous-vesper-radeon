@@ -135,9 +135,13 @@ readback in the queued renderer. The booted workspace builds
 in freestanding Ny and selects one per scene. The Linux helper checks
 each selection against a [guarded address layout](docs/adr/0012-scope-radeon-mappings-to-a-copy.md)
 planned by Ny. For each copy, only the source, selected destination and
-selected command page are mapped for SDMA. The CPU reads the result after
-all three mappings have been removed. OpenGL still runs the compute shaders.
-Linux amdgpu owns the physical GPU and implements the mapping operations.
+selected command page are mapped for SDMA. The
+[freestanding Ny transfer policy](docs/adr/0015-drive-readback-lifetime-in-ny.md)
+runs in the Vesper renderer. After a completed fence, an intact context
+and three GPU unmaps, it requests temporary CPU access to the selected
+destination. Only a successful CPU release allows the renderer to publish
+the frame. OpenGL runs the compute shaders. Linux amdgpu owns the physical
+GPU and implements the mapping operations.
 
 The [guest VA profile](docs/adr/0013-translate-sdma-addresses-in-the-guest.md)
 also resolves the final GPU virtual addresses in the booted workspace.
@@ -164,8 +168,8 @@ Run these commands from the assembled OS root.
 ./djinn run -- uniscreen-sdma-va-run
 ```
 
-Each SDMA smoke target checks recovery in two separate test renderers.
-One withholds a fence result. The other withholds the final unmap result.
+Each SDMA smoke target checks recovery with three separate test renderers.
+They withhold the fence, final GPU unmap and CPU unmap results in turn.
 Each expected error must be followed by five matching CPU scanouts.
 The ordinary renderer then verifies two full copies before guest startup.
 The launcher refuses unsupported hardware. A failed submission during a session retires

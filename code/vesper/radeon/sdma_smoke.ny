@@ -6,6 +6,7 @@ module vesper.radeon.sdma_smoke
 
 import vesper.radeon
 import vesper.radeon.sdma
+import vesper.radeon.sdma_transfer
 
 fn exec_anomalous_vesper_radeon_sdma_test_profile() -> i64
   let board = exec_anomalous_vesper_radeon_probe(0x15861002, 2, 0x038000d1, 0, 0x8d01103c, 1)
@@ -181,6 +182,52 @@ fn exec_anomalous_vesper_radeon_sdma_test_translation() -> i64
   return 0
 end fn
 
+fn exec_anomalous_vesper_radeon_sdma_test_transfer() -> i64
+  let frame = 0x300000
+  let last = 0x100000000
+  let huge = 0x7fffffffffffffff
+  let mut count: i64 = 0
+  while count < 6 do
+    let slot = count & 1
+    let mut ticket: i64 = 0
+    if count > 1 then ticket = count - 1 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_admit(count, ticket, frame, slot) != 1 then return 130 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_admit(count, ticket + 1, frame, slot) != 0 then return 131 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_admit(count, ticket - 1, frame, slot) != 0 then return 132 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_admit(count, ticket, frame, 1 - slot) != 0 then return 133 end if
+    count = count + 1
+  end while
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(last, last - 1, frame, 0) != 1 then return 134 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(last + 1, last, frame, 1) != 0 then return 135 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(huge, huge - 1, frame, 1) != 0 then return 136 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(-1, 0, frame, 1) != 0 then return 137 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(2, 1, 4096, 0) != 0 then return 138 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_admit(2, 1, frame, last) != 0 then return 139 end if
+
+  let mut action: i64 = 1
+  while action <= 12 do
+    let mut success = action + 1
+    if action == 12 then success = 0 end if
+    let mut failure: i64 = -1
+    if action == 2 then failure = 9 end if
+    if action == 3 then failure = 8 end if
+    if action == 11 then failure = 12 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, 1, 0) != success then return 140 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, 0, 0) != failure then return 141 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, -1, 0) != failure then return 142 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, last + 1, 0) != failure then return 143 end if
+    let mut cleanup: i64 = -1
+    if action == 8 then cleanup = 9 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, 1, 1) != cleanup then return 144 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, 0, 1) != -1 then return 145 end if
+    if exec_anomalous_vesper_radeon_sdma_transfer_next(action, 1, 2) != -1 then return 146 end if
+    action = action + 1
+  end while
+  if exec_anomalous_vesper_radeon_sdma_transfer_next(0, 1, 0) != -1 then return 147 end if
+  if exec_anomalous_vesper_radeon_sdma_transfer_next(13, 1, 0) != -1 then return 148 end if
+  return 0
+end fn
+
 fn main() -> i64
   let profile = exec_anomalous_vesper_radeon_sdma_test_profile()
   if profile != 0 then return profile end if
@@ -190,5 +237,7 @@ fn main() -> i64
   if ranges != 0 then return ranges end if
   let plan = exec_anomalous_vesper_radeon_sdma_test_plan()
   if plan != 0 then return plan end if
-  return exec_anomalous_vesper_radeon_sdma_test_translation()
+  let translation = exec_anomalous_vesper_radeon_sdma_test_translation()
+  if translation != 0 then return translation end if
+  return exec_anomalous_vesper_radeon_sdma_test_transfer()
 end fn

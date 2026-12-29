@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Check guest replay after a lost fence or mapping release confirmation."""
+"""Check guest replay after a lost fence, GPU unmap or CPU unmap confirmation."""
 import importlib.util
 import json
 import os
@@ -67,7 +67,11 @@ def exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix, queue=None):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1])
-    prefix = "sdma-revoke" if binary.name == "queue-revoke-test" else "sdma"
+    prefix = {
+        "queue-fence-test": "sdma",
+        "queue-revoke-test": "sdma-revoke",
+        "queue-cpu-revoke-test": "sdma-cpu-revoke",
+    }[binary.name]
     with guest.boot(bridge.image) as vm:
         expected = exec_anomalous_vesper_radeon_sdma_recovery(vm, prefix)
     with bridge.exec_anomalous_uniscreen_queue_renderer(binary, "smoke") as queue:

@@ -1,7 +1,7 @@
 /* Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
  * SPDX-License-Identifier: MIT
  *
- * Single-owner Linux adapter for the freestanding Vesper packet builder.
+ * Single-owner Linux adapter for the freestanding Vesper packet and transfer policy.
  * Linux owns the GPU VM, scheduling and reset. In guest VA mode the
  * adapter reserves one exact range and checks each unrelocated packet
  * and all three mappings against its own independently verified plan.
@@ -30,7 +30,6 @@ struct allocation {
     amdgpu_bo_handle bo;
     uint64_t address, permissions;
     uint32_t bytes;
-    void *cpu;
 };
 struct readback {
     struct allocation destination, commands;
@@ -52,6 +51,7 @@ static struct {
     uint32_t plan[plan_words], ticket;
     unsigned emitted, expected;
     int building;
+    struct transfer *transfer;
 } sdma = { .fd = -1 };
 
 static volatile sig_atomic_t stopping;
@@ -185,19 +185,20 @@ static int sdma_allocate(struct allocation *buffer) {
         .preferred_heap = cpu ? AMDGPU_GEM_DOMAIN_GTT : AMDGPU_GEM_DOMAIN_VRAM,
         .flags = cpu ? AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED : AMDGPU_GEM_CREATE_NO_CPU_ACCESS,
     };
-    if (amdgpu_bo_alloc(sdma.gpu, &request, &buffer->bo)) return 0;
-    return !cpu || !amdgpu_bo_cpu_map(buffer->bo, &buffer->cpu);
+    return !amdgpu_bo_alloc(sdma.gpu, &request, &buffer->bo);
 }
 
 static int sdma_seal(struct readback *slot, const uint32_t *packet) {
-    memcpy(slot->commands.cpu, packet, sizeof(slot->frozen));
+    void *cpu = NULL;
+    if (amdgpu_bo_cpu_map(slot->commands.bo, &cpu)) return 0;
+    int valid = cpu != NULL;
+    if (valid) memcpy(cpu, packet, sizeof(slot->frozen));
     if (amdgpu_bo_cpu_unmap(slot->commands.bo)) {
         // CPU access may already be gone. Never retry this unmap.
         sdma.pending = revoking;
         return 0;
     }
-    slot->commands.cpu = NULL;
-    return 1;
+    return valid;
 }
 
 static int sdma_buffers(void) {
@@ -218,43 +219,142 @@ static int sdma_buffers(void) {
 }
 
 static int sdma_release(struct allocation *buffer) {
-    if (buffer->cpu && amdgpu_bo_cpu_unmap(buffer->bo)) return 0;
     return !buffer->bo || !amdgpu_bo_free(buffer->bo);
 }
 
-// A VA reservation carries no access. Install exactly three mappings
-// for one copy. On a failed map roll back only the successful prefix.
-struct transfer {
-    struct allocation *buffers[3];
-    unsigned mapped;
+// The Ny entry drives the transaction. These numbers are the private
+// scalar ABI. The adapter accepts only the next operation for its own
+// active slot. No pointer, handle or fence is supplied by the policy.
+enum action {
+    map_source = 1, map_destination, map_commands, submit, wait_fence, check_reset,
+    unmap_commands, unmap_destination, unmap_source, map_cpu, stage_cpu, unmap_cpu, finished
 };
 
-static int sdma_revoke(struct transfer *transfer) {
-    sdma.pending = revoking;
-    while (transfer->mapped) {
-        struct allocation *buffer = transfer->buffers[transfer->mapped - 1];
-        if (amdgpu_bo_va_op_raw(sdma.gpu, buffer->bo, 0, buffer->bytes, buffer->address,
-                                0, AMDGPU_VA_OP_UNMAP)) {
-            fprintf(stderr, "Vesper SDMA mapping revocation failed\n");
-            return 0;
-        }
-        --transfer->mapped;
+struct transfer {
+    unsigned slot;
+    enum action next;
+    int failed;
+    uint32_t *pixels;
+    void *cpu;
+    struct amdgpu_cs_fence fence;
+    uint64_t command;
+};
+
+static int sdma_submit(struct transfer *t, struct readback *active) {
+    struct amdgpu_cs_ib_info ib = {
+        .ib_mc_address = active->commands.address, .size = packet_words,
+    };
+    struct amdgpu_cs_request request = {
+        .ip_type = AMDGPU_HW_IP_DMA, .resources = active->resources,
+        .number_of_ibs = 1, .ibs = &ib,
+    };
+    sdma.pending = submitting;
+    if (amdgpu_cs_submit(sdma.context, 0, &request, 1) || request.seq_no <= sdma.last) {
+        fprintf(stderr, "Vesper SDMA submission failed or returned a stale sequence\n");
+        return 0;
     }
-    sdma.pending = idle;
+    t->command = ib.ib_mc_address;
+    t->fence = (struct amdgpu_cs_fence){
+        .context = sdma.context, .ip_type = request.ip_type, .ip_instance = request.ip_instance,
+        .ring = request.ring, .fence = request.seq_no,
+    };
     return 1;
 }
 
-static int sdma_map(struct transfer *transfer) {
-    for (; transfer->mapped < 3; ++transfer->mapped) {
-        struct allocation *buffer = transfer->buffers[transfer->mapped];
-        if (amdgpu_bo_va_op_raw(sdma.gpu, buffer->bo, 0, buffer->bytes, buffer->address,
-                                buffer->permissions, AMDGPU_VA_OP_MAP)) {
+static int sdma_operation(struct transfer *t, enum action action) {
+    struct readback *active = &sdma.slots[t->slot];
+    struct allocation *roles[] = {&sdma.source, &active->destination, &active->commands};
+    switch (action) {
+    case map_source:
+    case map_destination:
+    case map_commands: {
+        struct allocation *b = roles[action - map_source];
+        if (amdgpu_bo_va_op_raw(sdma.gpu, b->bo, 0, b->bytes, b->address,
+                                b->permissions, AMDGPU_VA_OP_MAP)) {
             fprintf(stderr, "Vesper SDMA mapping failed\n");
-            sdma_revoke(transfer);
             return 0;
         }
+        // The arena cannot be freed until all successful maps are undone,
+        // even if Ny stops early or a later operation is refused.
+        sdma.pending = revoking;
+        return 1;
     }
-    return 1;
+    case submit:
+        return sdma_submit(t, active);
+    case wait_fence: {
+        uint32_t complete = 0;
+        if (amdgpu_cs_query_fence_status(&t->fence, UINT64_C(250000000), 0, &complete) || !complete) {
+            fprintf(stderr, "Vesper SDMA fence failed or timed out\n");
+            return 0;
+        }
+        return 1;
+    }
+    case check_reset: {
+        uint64_t reset = 0;
+        if (amdgpu_cs_query_reset_state2(sdma.context, &reset) || reset) {
+            fprintf(stderr, "Vesper SDMA could not confirm an intact context\n");
+            return 0;
+        }
+        sdma.pending = revoking;
+        return 1;
+    }
+    case unmap_commands:
+    case unmap_destination:
+    case unmap_source: {
+        struct allocation *b = roles[unmap_source - action];
+        if (amdgpu_bo_va_op_raw(sdma.gpu, b->bo, 0, b->bytes, b->address, 0, AMDGPU_VA_OP_UNMAP)) {
+            fprintf(stderr, "Vesper SDMA mapping revocation failed\n");
+            return 0;
+        }
+        if (action == unmap_source) sdma.pending = idle;
+        return 1;
+    }
+    case map_cpu:
+        if (amdgpu_bo_cpu_map(active->destination.bo, &t->cpu)) {
+            fprintf(stderr, "Vesper SDMA CPU mapping failed\n");
+            return 0;
+        }
+        sdma.pending = revoking;
+        return 1;
+    case stage_cpu:
+        // A successful map with no address must still be released once.
+        if (!t->cpu) return 0;
+        memcpy(t->pixels, t->cpu, frame_size);
+        return 1;
+    case unmap_cpu:
+        t->cpu = NULL;
+        if (amdgpu_bo_cpu_unmap(active->destination.bo)) {
+            fprintf(stderr, "Vesper SDMA CPU mapping revocation failed\n");
+            return 0;
+        }
+        sdma.pending = idle;
+        return 1;
+    case finished:
+        break;
+    }
+    return 0;
+}
+
+int64_t exec_anomalous_vesper_radeon_sdma_operate(int64_t action, int64_t slot) {
+    struct transfer *t = sdma.transfer;
+    if (!sdma.building || !t || slot != t->slot || action != t->next || action >= finished) {
+        sdma.building = 0;
+        return 0;
+    }
+    enum action step = t->next;
+    t->next = finished;
+    if (sdma_operation(t, step)) {
+        // Finishing a partial rollback must never permit CPU access.
+        if (!(t->failed && step == unmap_source)) t->next = step + 1;
+        return 1;
+    }
+    // On a partial acquisition only the acquired prefix may be released.
+    // A failed release must never be retried, even by a subsequent call.
+    t->failed = 1;
+    if (step == map_destination) t->next = unmap_source;
+    if (step == map_commands) t->next = unmap_destination;
+    if (step == stage_cpu) t->next = unmap_cpu;
+    return 0;
 }
 
 void exec_anomalous_vesper_radeon_sdma_close(void) {
@@ -307,6 +407,7 @@ static int sdma_open(const char *node, uint32_t bytes, int guest_va) {
     uint32_t fd;
     if (amdgpu_bo_export(sdma.source.bo, amdgpu_bo_handle_type_dma_buf_fd, &fd)) goto failed;
     fprintf(stderr, "Vesper SDMA guarded arena, per-copy mappings enabled\n");
+    fprintf(stderr, "Vesper SDMA Ny lifecycle, per-copy CPU mappings enabled\n");
     if (sdma.guest_va) fprintf(stderr, "Vesper SDMA guest VA reserved, relocation disabled\n");
     sdma.ready = 1;
     return (int)fd;
@@ -372,8 +473,7 @@ int exec_anomalous_vesper_radeon_sdma_prepare_va(uint32_t sequence, uint32_t slo
     // Every later request must match the sealed bytes and plan exactly.
     if (!active->guest_sealed) {
         sdma.ready = 0;
-        if (amdgpu_bo_cpu_map(active->commands.bo, &active->commands.cpu) ||
-            !sdma_seal(active, request)) return 0;
+        if (!sdma_seal(active, request)) return 0;
         active->guest_sealed = 1;
         sdma.ready = 1;
     }
@@ -395,42 +495,21 @@ int exec_anomalous_vesper_radeon_sdma_copy(uint32_t *pixels, uint32_t bytes) {
         (sdma.copies >= slot_count && !ticket)) return 0;
     uint32_t slot = ticket ? (ticket - 1) & 1 : (uint32_t)sdma.copies;
     sdma.ready = 0;
-    struct readback *active = &sdma.slots[slot];
-    struct transfer transfer = { .buffers = {&sdma.source, &active->destination, &active->commands} };
-    if (!sdma_map(&transfer)) return 0;
-    struct amdgpu_cs_ib_info ib = {
-        .ib_mc_address = active->commands.address, .size = packet_words,
-    };
-    struct amdgpu_cs_request request = {
-        .ip_type = AMDGPU_HW_IP_DMA, .resources = active->resources,
-        .number_of_ibs = 1, .ibs = &ib,
-    };
-    sdma.pending = submitting;
-    if (amdgpu_cs_submit(sdma.context, 0, &request, 1) || request.seq_no <= sdma.last) {
-        fprintf(stderr, "Vesper SDMA submission failed or returned a stale sequence\n");
-        return 0;
-    }
-    struct amdgpu_cs_fence fence = {
-        .context = sdma.context, .ip_type = request.ip_type, .ip_instance = request.ip_instance,
-        .ring = request.ring, .fence = request.seq_no,
-    };
-    uint32_t complete = 0;
-    uint64_t reset = 0;
-    if (amdgpu_cs_query_fence_status(&fence, UINT64_C(250000000), 0, &complete) || !complete) {
-        fprintf(stderr, "Vesper SDMA fence failed or timed out\n");
-        return 0;
-    }
-    if (amdgpu_cs_query_reset_state2(sdma.context, &reset) || reset) {
-        fprintf(stderr, "Vesper SDMA could not confirm an intact context\n");
-        return 0;
-    }
-    // A completed fence is necessary but insufficient for publication.
-    // Never read even a byte of the result if revocation is uncertain.
-    if (!sdma_revoke(&transfer)) return 0;
-    sdma.last = request.seq_no;
-    if (ticket && sdma.guest_va) sdma.receipt = ib.ib_mc_address;
+    struct transfer transfer = { .slot = slot, .next = map_source, .pixels = pixels };
+    sdma.input[10] = (int64_t)sdma.copies;
+    sdma.input[11] = ticket;
+    sdma.input[12] = bytes;
+    sdma.input[13] = slot;
+    sdma.input[14] = 2;
+    // The callback can borrow this stack frame only during the synchronous
+    // policy call. Neither the guest nor the Ny object sees the CPU pointer.
+    sdma.transfer = &transfer;
+    int accepted = sdma_policy(0);
+    sdma.transfer = NULL;
+    if (!accepted || transfer.failed || transfer.next != finished || sdma.pending) return 0;
+    sdma.last = transfer.fence.fence;
+    if (ticket && sdma.guest_va) sdma.receipt = transfer.command;
     ++sdma.copies;
-    memcpy(pixels, active->destination.cpu, bytes);
     sdma.ready = 1;
     return 1;
 }

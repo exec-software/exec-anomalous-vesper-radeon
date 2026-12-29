@@ -1,8 +1,8 @@
 /* Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
  * SPDX-License-Identifier: MIT
  *
- * Smoke executable only. All GPU operations run on the real adapter.
- * Hide the final successful unmap of guest frame two from the caller.
+ * Smoke executables only. All operations run on the real adapter.
+ * Hide the final GPU or CPU unmap of guest frame two after it succeeds.
  */
 #include <amdgpu.h>
 #include <amdgpu_drm.h>
@@ -17,15 +17,17 @@ extern int __real_amdgpu_cs_submit(amdgpu_context_handle, uint64_t,
 extern int __real_amdgpu_cs_query_fence_status(struct amdgpu_cs_fence *, uint64_t,
                                                uint64_t, uint32_t *);
 extern int __real_amdgpu_cs_query_reset_state2(amdgpu_context_handle, uint64_t *);
+extern int __real_amdgpu_bo_cpu_map(amdgpu_bo_handle, void **);
+extern int __real_amdgpu_bo_cpu_unmap(amdgpu_bo_handle);
 
 enum step { map_source, map_destination, map_command, submit, fence, reset,
-            unmap_command, unmap_destination, unmap_source };
+            unmap_command, unmap_destination, unmap_source, cpu_map, cpu_unmap };
 static enum step step;
-static unsigned copies;
+static unsigned copies, seals;
 static uint64_t base, sequence;
 static amdgpu_device_handle gpu;
 static amdgpu_context_handle context;
-static amdgpu_bo_handle buffers[5];
+static amdgpu_bo_handle buffers[5], cpu;
 static const uint64_t offsets[] = {0x1000, 0x302000, 0x603000, 0x904000, 0x906000};
 
 static void require(int valid) {
@@ -35,12 +37,62 @@ static void require(int valid) {
     }
 }
 
+// Seal both probe commands before the first transfer. SDM2 replaces
+// each command once, just before the guest's first use of that slot.
+static unsigned expected_seals(void) {
+#ifdef VESPER_SDMA_VA
+    if (copies >= 2) return copies + 1;
+#endif
+    return 2;
+}
+
+int __wrap_amdgpu_bo_cpu_map(amdgpu_bo_handle bo, void **out) {
+    require(bo && out && !cpu);
+    if (step == map_source) {
+        require(seals < expected_seals());
+        unsigned index = 3 + (seals & 1);
+        if (!copies) {
+            require(bo != buffers[3]);
+            buffers[index] = bo;
+        }
+        require(bo == buffers[index]);
+    } else {
+        require(step == cpu_map && bo == buffers[1 + (copies & 1)]);
+        step = cpu_unmap;
+    }
+    int result = __real_amdgpu_bo_cpu_map(bo, out);
+    require(!result && *out);
+    cpu = bo;
+    return result;
+}
+
+int __wrap_amdgpu_bo_cpu_unmap(amdgpu_bo_handle bo) {
+    require(cpu && bo == cpu && (step == map_source || step == cpu_unmap));
+    int result = __real_amdgpu_bo_cpu_unmap(bo);
+    require(!result);
+    cpu = NULL;
+    if (step == map_source) {
+        ++seals;
+    } else {
+        step = map_source;
+        ++copies;
+#ifdef VESPER_TEST_CPU_REVOKE
+        if (copies == 4) {
+            fprintf(stderr, "Vesper test withheld the fourth completed SDMA CPU revocation\n");
+            return -EIO;
+        }
+#endif
+    }
+    return result;
+}
+
 int __wrap_amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle bo,
                                uint64_t offset, uint64_t bytes, uint64_t address,
                                uint64_t flags, uint32_t op) {
     // A different page separates each pair of buffers. The two startup
     // clears exercise both slots before the first two guest submissions.
-    require(step <= map_command || step >= unmap_command);
+    require(!cpu && seals == expected_seals());
+    require(step <= map_command || (step >= unmap_command && step <= unmap_source));
     unsigned role = step <= map_command ? step : unmap_source - step;
     unsigned index = role == 0 ? 0 : (role == 1 ? 1 : 3) + (copies & 1);
     if (!copies && step == map_source) {
@@ -66,15 +118,14 @@ int __wrap_amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle bo,
     require(buffers[index] == bo);
     int result = __real_amdgpu_bo_va_op_raw(dev, bo, offset, bytes, address, flags, op);
     require(!result);
-    if (step == unmap_source) {
-        step = map_source;
-        if (++copies == 4) {
-            fprintf(stderr, "Vesper test withheld the fourth completed SDMA revocation\n");
-            return -EIO;
-        }
-    } else {
-        ++step;
+#ifndef VESPER_TEST_CPU_REVOKE
+    if (step == unmap_source && copies == 3) {
+        ++copies;
+        fprintf(stderr, "Vesper test withheld the fourth completed SDMA revocation\n");
+        return -EIO;
     }
+#endif
+    ++step;
     return result;
 }
 

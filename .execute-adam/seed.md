@@ -36,3 +36,8 @@ Install the private checked guest packet only after both startup copies
 have been retired. The 124-byte workspace header and the shared VRQ1
 header have different offsets. Check the command address in addition to
 the slot when exercising a failed fence or revocation.
+
+For the [Ny transfer policy](../docs/adr/0015-drive-readback-lifetime-in-ny.md),
+keep destination CPU access strictly after all three GPU releases. Staging
+can contain new pixels even when CPU unmap fails. Publish only after both
+the policy and the adapter confirm release. Never retry an uncertain unmap.

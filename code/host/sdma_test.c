@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Link in place of libdrm. The adapter, headers, and Ny policy are real.
- * Track long-lived CPU ownership separately from per-submit GPU mappings.
+ * Check that CPU readback and SDMA mappings never overlap.
  */
 #define _GNU_SOURCE
 #include "sdma.h"
@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -106,12 +107,14 @@ static amdgpu_bo_handle member(unsigned slot, unsigned role) {
 
 static int next_slot, acquisition, fail_at;
 static int refuse(void) { return ++acquisition == fail_at; }
-static uint8_t *readback[2];
+static uint8_t *readback;
+static unsigned cpu_attempts, cpu_maps, cpu_unmaps;
 static _Alignas(page) uint32_t packet[2][page / 4];
 static uint32_t pixels[bytes / 4];
 static enum fault { good, submit_error, stale, timeout, fence_error, reset_error, reset,
                     map_source, map_destination, map_commands, rollback_source, rollback_destination,
-                    unmap_commands, unmap_destination, unmap_source, release_error } fault;
+                    unmap_commands, unmap_destination, unmap_source, release_error,
+                    readback_map, readback_unmap, null_map, null_unmap } fault;
 static unsigned bound, active, maps, unmaps, submits, fences, resets;
 static int refused_map, refused_unmap, in_flight;
 static int failed_seal = -1;
@@ -194,9 +197,10 @@ int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t o
     check_receipt(0);
     assert(dev == &device && device.live && arena.live && context.live && !refused_unmap);
     assert(lists[0].live && lists[1].live && !in_flight);
+    assert(!readback && slots[destination0].stage == allocated && slots[destination1].stage == allocated);
     assert(!offset && size == b->size && address == arena.address + b->offset);
     if (op == AMDGPU_VA_OP_MAP) {
-        assert(!refused_map);
+        assert(!refused_map && cpu_maps == submits && cpu_unmaps == submits);
         if (!bound) active = submits & 1;
         assert(b == member(active, bound));
         assert(flags == (bound == 1 ? AMDGPU_VM_PAGE_WRITEABLE : AMDGPU_VM_PAGE_READABLE));
@@ -221,19 +225,33 @@ int amdgpu_bo_va_op_raw(amdgpu_device_handle dev, amdgpu_bo_handle b, uint64_t o
         return -1;
     }
     ++unmaps;
-    if (!--bound && !refused_map) {
-        // Even a speculative read before the final successful unmap faults.
-        // Only the active destination can be read, until check_pixels seals it.
-        uint8_t *current = readback[active];
-        assert(!mprotect(current, bytes, PROT_READ | PROT_WRITE));
-        memset(current, submits, bytes);
-        assert(!mprotect(current, bytes, PROT_READ));
-    }
+    --bound;
     return 0;
 }
 
 int amdgpu_bo_cpu_map(amdgpu_bo_handle b, void **out) {
-    assert(b != &slots[source] && !bound);
+    assert(b != &slots[source] && !bound && !in_flight && !readback);
+    if (b->size == bytes) {
+        check_receipt(0);
+        assert(b == member(active, 1) && b->stage == allocated);
+        assert(member(active ^ 1, 1)->stage == allocated);
+        assert(submits && submits == fences && fences == resets);
+        assert(maps == 3 * submits && unmaps == maps && !refused_map && !refused_unmap);
+        assert(cpu_maps == cpu_unmaps && cpu_maps + 1 == submits);
+        assert(++cpu_attempts == submits);
+        if (fault == readback_map) return -1;
+
+        // Give even the same slot a fresh address on reuse. Its previous
+        // address stays inaccessible for the rest of this isolated case.
+        readback = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        assert(readback != MAP_FAILED);
+        memset(readback, submits, bytes);
+        assert(!mprotect(readback, bytes, PROT_READ));
+        *out = fault == null_map || fault == null_unmap ? NULL : readback;
+        ++cpu_maps;
+        b->stage = cpu;
+        return 0;
+    }
     if (b->stage == sealed) {
         assert(guest_va && guest_input && b->size == page);
         unsigned slot = b - &slots[commands0];
@@ -249,17 +267,10 @@ int amdgpu_bo_cpu_map(amdgpu_bo_handle b, void **out) {
         assert(b->stage == allocated);
     }
     if (refuse()) return -1;
-    if (b->size == bytes) {
-        unsigned slot = b - &slots[destination0];
-        readback[slot] = mmap(NULL, bytes, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-        assert(readback[slot] != MAP_FAILED);
-        *out = readback[slot];
-    } else {
-        unsigned slot = b - &slots[commands0];
-        assert(!mprotect(packet[slot], page, PROT_READ | PROT_WRITE));
-        memset(packet[slot], 0xcd, page);
-        *out = packet[slot];
-    }
+    unsigned slot = b - &slots[commands0];
+    assert(!mprotect(packet[slot], page, PROT_READ | PROT_WRITE));
+    memset(packet[slot], 0xcd, page);
+    *out = packet[slot];
     b->stage = cpu;
     return 0;
 }
@@ -278,7 +289,7 @@ int amdgpu_bo_list_create(amdgpu_device_handle dev, uint32_t count, amdgpu_bo_ha
     assert(dev == &device && !lists[slot].live && count == 3 && !priorities && !bound);
     for (unsigned i = 0; i < 3; ++i) {
         assert(handles[i] == member(slot, i));
-        assert(handles[i]->stage == (i == 0 ? allocated : i == 1 ? cpu : sealed));
+        assert(handles[i]->stage == (i == 2 ? sealed : allocated));
     }
     check_packet(slot);
     if (refuse()) return -1;
@@ -338,10 +349,19 @@ int amdgpu_cs_query_reset_state2(amdgpu_context_handle ctx, uint64_t *flags) {
 }
 
 int amdgpu_bo_cpu_unmap(amdgpu_bo_handle b) {
-    assert(b->stage == cpu && !bound);
+    assert(b->stage == cpu && !bound && !in_flight);
     if (b->size == bytes) {
-        assert(!munmap(readback[b - &slots[destination0]], bytes));
+        check_receipt(0);
+        assert(readback && b == member(active, 1) && cpu_maps == submits);
+        assert(member(active ^ 1, 1)->stage == allocated);
+        assert(++cpu_unmaps == cpu_maps);
+        if (fault != null_map && fault != null_unmap) assert(!memcmp(pixels, readback, bytes));
+        // Revoke before returning, including when the result is lost.
+        assert(!mprotect(readback, bytes, PROT_NONE));
+        assert(!madvise(readback, bytes, MADV_DONTNEED));
+        readback = NULL;
         b->stage = allocated;
+        if (fault == readback_unmap || fault == null_unmap) return -1;
     } else {
         unsigned slot = b - &slots[commands0];
         if (install_attempts[slot]) {
@@ -392,8 +412,22 @@ int amdgpu_device_deinitialize(amdgpu_device_handle dev) {
 
 static void check_released(void) {
     assert(!device.live && !context.live && !render && !config && !arena.live);
+    assert(!readback && cpu_maps == cpu_unmaps);
     assert(!lists[0].live && !lists[1].live && !bound && maps == unmaps);
     for (int i = 0; i < count; ++i) assert(slots[i].stage == empty);
+}
+
+// Closing again must not retry an uncertain release or free any part
+// of the reservation. Only process exit can retire the renderer now.
+static void check_retained(void) {
+    exec_anomalous_vesper_radeon_sdma_close();
+    assert(render && device.live && context.live && arena.live);
+    assert(lists[0].live && lists[1].live && slots[source].stage == allocated);
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(slots[destination0 + i].stage == allocated && slots[commands0 + i].stage == sealed);
+    }
+    assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+    assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
 }
 
 // Change one word between the actual Ny producer and the adapter at a
@@ -445,7 +479,7 @@ static const uint32_t logical[2][8] = {
 
 static void check_pixels(unsigned value) {
     for (size_t i = 0; i < bytes / 4; ++i) assert(pixels[i] == value * 0x01010101u);
-    for (unsigned i = 0; i < 2; ++i) assert(!mprotect(readback[i], bytes, PROT_NONE));
+    assert(!readback && cpu_maps == value && cpu_unmaps == value);
 }
 
 static int prepare_guest(unsigned sequence) {
@@ -527,13 +561,18 @@ static void check_ticket(unsigned sequence) {
     assert(!bound && maps == 3 * submits && unmaps == maps);
 }
 
-static void check_startup(void) {
+static void check_open_ready(void) {
     int fd = guest_va ? exec_anomalous_vesper_radeon_sdma_open_va(node, bytes)
                       : exec_anomalous_vesper_radeon_sdma_open(node, bytes);
     assert(fd == export_fd);
     check_receipt(0);
     assert(!exec_anomalous_vesper_radeon_sdma_copy(NULL, bytes));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes - 4));
+    assert(!cpu_attempts && !readback);
+}
+
+static void check_startup(void) {
+    check_open_ready();
     for (unsigned i = 0; i < 2; ++i) {
         assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
         assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(1, 0, guest[0]));
@@ -557,6 +596,7 @@ static void check_copy(enum fault failure) {
     int complete = fault == good || fault == release_error;
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == complete);
     check_pixels(complete ? 4 : 3);
+    assert(cpu_attempts == cpu_maps);
     check_receipt(complete ? 2 : 0);
     int bind_failure = fault >= map_source && fault <= rollback_destination;
     int revoke_failure = fault >= rollback_source && fault <= unmap_source;
@@ -590,15 +630,8 @@ static void check_copy(enum fault failure) {
     if (complete || (bind_failure && !revoke_failure)) {
         check_released();
     } else {
-        // Never retry a failed revocation, free the VA or touch a BO whose
-        // submission or mapping is uncertain, even on a second close.
-        exec_anomalous_vesper_radeon_sdma_close();
-        assert(render && device.live && context.live && arena.live && bound);
-        assert(lists[0].live && lists[1].live && slots[source].stage == allocated);
-        for (unsigned i = 0; i < 2; ++i) {
-            assert(slots[destination0 + i].stage == cpu && slots[commands0 + i].stage == sealed);
-        }
-        assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+        assert(bound);
+        check_retained();
     }
     assert(exec_anomalous_vesper_radeon_sdma_stopping() == (fault == release_error));
     assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
@@ -658,28 +691,54 @@ static void check_install_failure(int slot, int lost_unmap) {
     check_receipt(0);
     exec_anomalous_vesper_radeon_sdma_close();
     exec_anomalous_vesper_radeon_sdma_close();
-    if (lost_unmap) {
-        assert(render && device.live && context.live && arena.live);
-        assert(lists[0].live && lists[1].live && slots[source].stage == allocated);
-        for (unsigned i = 0; i < 2; ++i)
-            assert(slots[destination0 + i].stage == cpu && slots[commands0 + i].stage == sealed);
-        assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
-        assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
-    } else {
-        check_released();
-    }
+    if (lost_unmap) check_retained();
+    else check_released();
     check_receipt(0);
 }
 
-static int check_profile(int va) {
+// Fail at each startup probe and each guest slot. A failed CPU map
+// leaves staging intact. A lost unmap result leaves new bytes in private
+// staging but never yields a successful copy or a receipt.
+static void check_readback_failure(enum fault failure, unsigned transfer) {
+    check_open_ready();
+    for (unsigned i = 1; i <= transfer; ++i) {
+        if (i > 2) check_ticket(i - 2);
+        if (i == transfer) fault = failure;
+        assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == (i < transfer));
+        if (fault == null_map || fault == null_unmap) {
+            // A successful mapping still owes a release even with no address.
+            assert(!readback && cpu_maps == i && cpu_unmaps == i);
+            for (size_t j = 0; j < bytes / 4; ++j) assert(pixels[j] == (i - 1) * 0x01010101u);
+        } else {
+            check_pixels(i - (fault == readback_map));
+        }
+        check_receipt(i > 2 && i < transfer ? i - 2 : 0);
+    }
+    assert(cpu_attempts == transfer && submits == transfer);
+    assert(!bound && maps == 3 * submits && unmaps == maps);
+    assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+    unsigned sequence = transfer > 2 ? transfer - 2 : 1;
+    unsigned slot = (sequence - 1) & 1;
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare(sequence, slot, logical[slot]));
+    assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(sequence, slot, guest[slot]));
+    exec_anomalous_vesper_radeon_sdma_close();
+    if (failure == readback_unmap || failure == null_unmap) check_retained();
+    else check_released();
+    check_receipt(0);
+}
+
+static int check_profile(int va, unsigned transfer) {
     // A pending fence or failed teardown deliberately poisons the renderer.
     // Start the next case with a fresh copy of the production static state.
     const char *names[] = {"install map first", "install map second", "seal first", "seal second",
                            "open", "success", "submit error", "stale fence", "timeout",
                            "fence error", "reset error", "reset", "map source", "map destination",
                            "map commands", "rollback source", "rollback destination", "unmap commands",
-                           "unmap destination", "unmap source", "teardown error"};
-    for (int i = va ? -5 : -3; i <= release_error; ++i) {
+                           "unmap destination", "unmap source", "teardown error",
+                           "CPU map", "CPU unmap", "null CPU address", "null address release"};
+    int first = transfer ? readback_map : (va ? -5 : -3);
+    int last = transfer ? null_unmap : release_error;
+    for (int i = first; i <= last; ++i) {
         pid_t pid = fork();
         assert(pid >= 0);
         if (!pid) {
@@ -689,19 +748,84 @@ static int check_profile(int va) {
             else if (i < -1) check_failed_seal(i + 3);
             else if (va && i < 0) check_fixed_open();
             else if (i < 0) check_open();
+            else if (transfer) check_readback_failure(i, transfer);
             else check_copy(i);
             _exit(0);
         }
         int status;
         assert(waitpid(pid, &status, 0) == pid);
         if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-            fprintf(stderr, "SDM%d fixture %s failed (wait status %d)\n", va + 1, names[i + 5], status);
+            fprintf(stderr, "SDM%d fixture %s failed (transfer %u, wait status %d)\n",
+                    va + 1, names[i + 5], transfer, status);
             return 1;
         }
     }
     return 0;
 }
 
+// Test the adapter independently of the Ny producer. Only this simulated
+// executable can issue an incomplete or reordered sequence and claim success.
+extern int32_t __real___ny_entry(void);
+extern int64_t exec_anomalous_vesper_radeon_sdma_operate(int64_t, int64_t);
+static unsigned interrupt_at;
+static enum alteration { truncate_steps, change_slot, change_action } alteration;
+
+int32_t __wrap___ny_entry(void) {
+    if (!interrupt_at) return __real___ny_entry();
+    for (unsigned i = 1; i < interrupt_at; ++i)
+        assert(exec_anomalous_vesper_radeon_sdma_operate(i, 0) == 1);
+    if (alteration != truncate_steps) {
+        int64_t action = alteration == change_action ? interrupt_at - 1 : interrupt_at;
+        assert(!exec_anomalous_vesper_radeon_sdma_operate(action, alteration == change_slot));
+        // Correcting the next operation cannot revive a malformed transaction.
+        assert(!exec_anomalous_vesper_radeon_sdma_operate(interrupt_at, 0));
+    }
+    return 0;
+}
+
+static void check_protocol(unsigned step, enum alteration change) {
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        guest_va = 1;
+        arena.address = guest_base;
+        check_startup();
+        check_ticket(1);
+        interrupt_at = step;
+        alteration = change;
+        assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+        assert(!exec_anomalous_vesper_radeon_sdma_operate(1, 0));
+        check_receipt(0);
+        assert(submits == 2u + (step > 4));
+        assert(cpu_maps == 2u + (step > 10) && cpu_unmaps == 2u + (step > 12));
+        assert(!exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes));
+        unsigned gpu_held = bound, released = cpu_unmaps;
+        uint8_t *cpu_held = readback;
+        exec_anomalous_vesper_radeon_sdma_close();
+        if (gpu_held || cpu_held) {
+            assert(arena.live && context.live && device.live);
+            assert(bound == gpu_held && readback == cpu_held && cpu_unmaps == released);
+        } else {
+            check_released();
+        }
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid);
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+        fprintf(stderr, "SDMA protocol fixture failed at step %u, change %d\n", step, change);
+        abort();
+    }
+}
+
 int main(void) {
-    return check_profile(0) || check_profile(1);
+    for (unsigned step = 1; step <= 13; ++step) {
+        if (step <= 12) check_protocol(step, truncate_steps);
+        check_protocol(step, change_action);
+        check_protocol(step, change_slot);
+    }
+    for (unsigned transfer = 0; transfer <= 4; ++transfer) {
+        if (check_profile(0, transfer) || check_profile(1, transfer)) return 1;
+    }
+    return 0;
 }
