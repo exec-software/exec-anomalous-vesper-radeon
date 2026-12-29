@@ -36,7 +36,7 @@ static struct {
     SDL_GLContext window_context;
     GLuint paint, blur, buffer[buffer_count], texture, framebuffer;
     size_t mask_count;
-    int ready, has_frame;
+    int ready, has_frame, queue_rgb;
 } device;
 
 static int radeon_context_headless(void) {
@@ -232,11 +232,13 @@ static int radeon_sdma_check(void) {
 
 // A successful open reports 1 for Radeon, 2 for explicit software comparison.
 int exec_anomalous_vesper_radeon_open(const char *paint_source, const char *blur_source,
-                                      const uint32_t *roots, int window, int allow_software) {
+                                      const uint32_t *roots, int window, int allow_software,
+                                      int queue_rgb) {
 #ifdef VESPER_SDMA
-    if (window || allow_software) return 0;
+    if (window || allow_software || !queue_rgb) return 0;
 #endif
-    if (device.ready || !paint_source || !blur_source || !roots) return 0;
+    if (device.ready || !paint_source || !blur_source || !roots || (window && queue_rgb)) return 0;
+    device.queue_rgb = queue_rgb;
     if (window ? !radeon_context_window() : !radeon_context_headless()) {
         if (window) fprintf(stderr, "Vesper Radeon SDL failed (%s)\n", SDL_GetError());
         else if (epoxy_has_egl())
@@ -271,6 +273,7 @@ int exec_anomalous_vesper_radeon_open(const char *paint_source, const char *blur
         }
     }
     if (!radeon_gl_ok("setup")) goto fail;
+    if (queue_rgb) fprintf(stderr, "Vesper queue final paint packs RGB8\n");
     device.ready = 1;
     return backend;
 
@@ -294,9 +297,10 @@ static void radeon_dispatch(GLuint program, unsigned src, unsigned dst, unsigned
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-static void radeon_paint(unsigned first, unsigned end) {
+static void radeon_paint(unsigned first, unsigned end, unsigned queue_rgb) {
     glProgramUniform1ui(device.paint, 0, first);
     glProgramUniform1ui(device.paint, 1, end);
+    glProgramUniform1ui(device.paint, 2, queue_rgb);
     radeon_dispatch(device.paint, backdrop_slot, output_slot, 64);
 }
 
@@ -343,13 +347,13 @@ int exec_anomalous_vesper_radeon_draw(const uint32_t *commands, size_t command_c
     if (!radeon_gl_ok("packet upload")) return 0;
     device.mask_count = mask_count;
     if (blur) {
-        radeon_paint(0, blur);
+        radeon_paint(0, blur, 0);
         glProgramUniform1ui(device.blur, 0, 0);
         radeon_dispatch(device.blur, output_slot, horizontal_slot, 32);
         glProgramUniform1ui(device.blur, 0, 1);
         radeon_dispatch(device.blur, horizontal_slot, backdrop_slot, 32);
     }
-    radeon_paint(blur, 25);
+    radeon_paint(blur, 25, device.queue_rgb);
     glMemoryBarrier(GL_PIXEL_BUFFER_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 #ifdef VESPER_SDMA
     if (!radeon_sdma_readback(readback)) return 0;

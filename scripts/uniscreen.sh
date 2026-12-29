@@ -40,7 +40,12 @@ if (( sdma )); then packages+=(libdrm_amdgpu libdrm); fi
 pkg-config --print-errors --exists "${packages[@]}"
 read -r -a cflags <<<"$(pkg-config --cflags "${packages[@]}")"
 read -r -a libs <<<"$(pkg-config --libs "${packages[@]}")"
-flags=(--edition 2024 -Dwarnings -Copt-level=3 -Cpanic=abort)
+# Keep Rust diagnostics independent of the build machine and whether the
+# driver came from a standalone checkout or the assembled OS.
+flags=(--edition 2024 -Dwarnings -Copt-level=3 -Cpanic=abort
+       "--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=rust"
+       "--remap-path-prefix=$host=vesper/radeon/code/host"
+       "--remap-path-prefix=${raster%/*}=vessels/workspace-service/src")
 extra=()
 if (( sdma )); then
     if [[ $mode == queue-smoke ]] && (( sdma )); then

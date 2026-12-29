@@ -2,7 +2,7 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "radeon"
-  version is "v1-rc.8"
+  version is "v1-rc.9"
   tags is an array
     item is "freestanding"
     item is "ny"

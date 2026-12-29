@@ -25,11 +25,16 @@
 - [Ny transfer sequencing](adr/0015-drive-readback-lifetime-in-ny.md)
   for both SDMA profiles. Each CPU readback mapping lasts one copy.
   A lost CPU release acknowledgement retires the renderer before publication.
+- [GPU packing for queued scenes](adr/0016-pack-queue-rgb-in-the-paint-shader.md)
+  in the final paint pass. The renderer publishes the RGB8 prefix of
+  private staging directly after validation. SDMA still copies 3 MiB.
 
 ## Before native GPU rendering
 
-Measure map, submit, wait and unmap costs separately. The hosted proof
-observes amdgpu acknowledgements and keeps one transfer outstanding.
+Continue measuring submission, fence waits, mapping, staging and
+publication separately. Measure the cost of moving the private alpha
+plane before changing the guest packet or its guarded ranges. The hosted
+proof observes amdgpu acknowledgements and keeps one transfer outstanding.
 Prove hardware isolation and revocation, a bounded submission
 queue, completion and timeout recovery on dedicated hardware. Reuse the
 hosted comparison scenes for native readback. Preserve CPU presentation
