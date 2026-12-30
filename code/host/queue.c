@@ -8,7 +8,9 @@
 #include <fcntl.h>
 #include <stddef.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 
 void *exec_anomalous_vesper_radeon_queue_map(int fd, size_t size) {
     struct stat info;
@@ -24,4 +26,29 @@ void *exec_anomalous_vesper_radeon_queue_map(int fd, size_t size) {
 
 void exec_anomalous_vesper_radeon_queue_unmap(void *base, size_t size) {
     munmap(base, size);
+}
+
+/* The launcher passes one end of an unnamed Linux stream socketpair.
+ * Check both addresses so a connection to a named service cannot qualify. */
+int exec_anomalous_vesper_radeon_queue_wake_valid(int fd) {
+    int type;
+    socklen_t size = sizeof(type);
+    if (fd < 3 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) ||
+        type != SOCK_STREAM)
+        return 0;
+    struct sockaddr_un address;
+    size = sizeof(address);
+    if (getsockname(fd, (struct sockaddr *)&address, &size) ||
+        size != offsetof(struct sockaddr_un, sun_path) || address.sun_family != AF_UNIX)
+        return 0;
+    size = sizeof(address);
+    return !getpeername(fd, (struct sockaddr *)&address, &size) &&
+           size == offsetof(struct sockaddr_un, sun_path) && address.sun_family == AF_UNIX;
+}
+
+void exec_anomalous_vesper_radeon_queue_wake(int fd) {
+    /* Delivery is advisory. A stalled or departed guest cannot hold up
+     * publication, teardown or the next request. */
+    const unsigned char hint = 1;
+    (void)send(fd, &hint, sizeof(hint), MSG_DONTWAIT | MSG_NOSIGNAL);
 }
