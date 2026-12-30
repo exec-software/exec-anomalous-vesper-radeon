@@ -67,14 +67,17 @@ pub const steps: &[(&str, i64)] = &[
 
 pub fn fixtures(s: &mut session) {
     s.render("empty");
-    for (name, phase, light) in [
-        ("tide-dark-first", 0, 0),
-        ("tide-dark-last", 511, 0),
-        ("tide-light-first", 0, 1),
-        ("tide-light-last", 511, 1),
-    ] {
-        s.operations.push(primitive::ember_tide(phase, light));
-        s.render(name);
+    for (palette, prefix) in [(0, "tide"), (1, "lagoon"), (2, "iris")] {
+        for (suffix, phase, light) in [
+            ("dark-first", 0, 0),
+            ("dark-last", 511, 0),
+            ("light-first", 0, 1),
+            ("light-last", 511, 1),
+        ] {
+            s.operations
+                .push(primitive::ember_tide_palette(phase, light, palette));
+            s.render(&format!("{prefix}-{suffix}"));
+        }
     }
     s.operations.extend([
         primitive::rectangle(0, 0, 1024, 768, 0x03214a),
