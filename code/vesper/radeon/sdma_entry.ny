@@ -45,16 +45,25 @@ fn main() -> i64
     exec_anomalous_vesper_radeon_sdma_input(0), exec_anomalous_vesper_radeon_sdma_input(1),
     exec_anomalous_vesper_radeon_sdma_input(2), exec_anomalous_vesper_radeon_sdma_input(3),
     exec_anomalous_vesper_radeon_sdma_input(4), exec_anomalous_vesper_radeon_sdma_input(5))
-  let admitted = exec_anomalous_vesper_radeon_sdma_admit(device,
+  let reason = exec_anomalous_vesper_radeon_sdma_profile(device,
     exec_anomalous_vesper_radeon_sdma_input(6), exec_anomalous_vesper_radeon_sdma_input(7),
     exec_anomalous_vesper_radeon_sdma_input(8), exec_anomalous_vesper_radeon_sdma_input(9))
-  if admitted != 1 then return 1 end if
-
+  let mode = exec_anomalous_vesper_radeon_sdma_input(14)
+  if mode != 3 then
+    if reason != 0 then return 1 end if
+  end if
   let src = exec_anomalous_vesper_radeon_sdma_input(10)
   let dst = exec_anomalous_vesper_radeon_sdma_input(11)
   let bytes = exec_anomalous_vesper_radeon_sdma_input(12)
   let ib = exec_anomalous_vesper_radeon_sdma_input(13)
-  let mode = exec_anomalous_vesper_radeon_sdma_input(14)
+  if mode == 3 then
+    # Diagnostics cannot carry a packet, a reservation or a transfer.
+    if src != 0 then return 2 end if
+    if dst != 0 then return 2 end if
+    if bytes != 0 then return 2 end if
+    if ib != 0 then return 2 end if
+    return reason
+  end if
   if mode == 2 then
     # Transfer mode reuses the four packet fields for ownership metadata.
     return exec_anomalous_vesper_radeon_sdma_transfer(src, dst, bytes, ib)

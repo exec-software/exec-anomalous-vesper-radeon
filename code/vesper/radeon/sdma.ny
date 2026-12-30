@@ -4,8 +4,31 @@ module vesper.radeon.sdma
 
 import vesper.radeon
 
-# One COPY_LINEAR and one padding NOP on ring zero. These checks describe
-# the packet. The caller must own all three mappings for the entire job.
+# Profile reasons are private to the hosted driver. Zero means only that
+# this snapshot is compatible. It confers no mappings or submission rights.
+pub fn exec_anomalous_vesper_radeon_sdma_profile(
+  probe_result: i64,
+  ip_discovery_version: i64,
+  rings: i64,
+  start_alignment_bytes: i64,
+  size_alignment_bytes: i64
+) -> i64
+  if probe_result == exec_anomalous_vesper_radeon_unstable then return 10 end if
+  if probe_result == exec_anomalous_vesper_radeon_memory_disabled then return 11 end if
+  if probe_result != exec_anomalous_vesper_radeon_reference_device then return 12 end if
+  if ip_discovery_version != 0x060101 then return 13 end if
+  if rings <= 0 then return 14 end if
+  if rings > 0xffffffff then return 14 end if
+  if (rings & 1) == 0 then return 14 end if
+  if start_alignment_bytes <= 0 then return 15 end if
+  if 4096 % start_alignment_bytes != 0 then return 15 end if
+  if size_alignment_bytes <= 0 then return 16 end if
+  if 32 % size_alignment_bytes != 0 then return 16 end if
+  return 0
+end fn
+
+# One COPY_LINEAR and one padding NOP on ring zero. The caller must own
+# all three mappings for the entire job.
 pub fn exec_anomalous_vesper_radeon_sdma_admit(
   probe_result: i64,
   ip_discovery_version: i64,
@@ -13,15 +36,7 @@ pub fn exec_anomalous_vesper_radeon_sdma_admit(
   start_alignment_bytes: i64,
   size_alignment_bytes: i64
 ) -> i64
-  if probe_result != exec_anomalous_vesper_radeon_reference_device then return 0 end if
-  if ip_discovery_version != 0x060101 then return 0 end if
-  if rings <= 0 then return 0 end if
-  if rings > 0xffffffff then return 0 end if
-  if (rings & 1) == 0 then return 0 end if
-  if start_alignment_bytes <= 0 then return 0 end if
-  if size_alignment_bytes <= 0 then return 0 end if
-  if 4096 % start_alignment_bytes != 0 then return 0 end if
-  if 32 % size_alignment_bytes != 0 then return 0 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(probe_result, ip_discovery_version, rings, start_alignment_bytes, size_alignment_bytes) != 0 then return 0 end if
   return 1
 end fn
 

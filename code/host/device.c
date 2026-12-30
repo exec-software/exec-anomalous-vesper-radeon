@@ -129,16 +129,22 @@ static int radeon_device_check(int allow_software) {
     return software ? 2 : 1;
 }
 
-void exec_anomalous_vesper_radeon_close(void) {
+static int radeon_context_release(void) {
     // Every GL object belongs to this single, unshared context. Destroying it
     // also releases partial allocations after setup or compilation failures.
+    int clean = 1;
     if (device.display) {
         if (device.context) {
-            eglMakeCurrent(device.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            eglDestroyContext(device.display, device.context);
+            if (!eglMakeCurrent(device.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) clean = 0;
+            if (!eglDestroyContext(device.display, device.context)) clean = 0;
         }
-        eglTerminate(device.display);
+        if (!eglTerminate(device.display)) clean = 0;
     }
+    return clean;
+}
+
+void exec_anomalous_vesper_radeon_close(void) {
+    radeon_context_release();
 #ifdef VESPER_SDMA
     exec_anomalous_vesper_radeon_sdma_close();
 #endif
@@ -164,13 +170,45 @@ static void radeon_gradient_tables(const uint32_t *roots) {
 }
 
 #ifdef VESPER_SDMA
-static int radeon_sdma_output(void) {
+static const char *radeon_sdma_node(void) {
     EGLAttrib handle = 0;
     if (!epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_device_query") ||
         !epoxy_has_gl_extension("GL_EXT_memory_object_fd") ||
         !epoxy_has_gl_extension("GL_EXT_memory_object") ||
-        !eglQueryDisplayAttribEXT(device.display, EGL_DEVICE_EXT, &handle) || !handle) return 0;
-    const char *node = eglQueryDeviceStringEXT((EGLDeviceEXT)handle, EGL_DRM_RENDER_NODE_FILE_EXT);
+        !eglQueryDisplayAttribEXT(device.display, EGL_DEVICE_EXT, &handle) || !handle) return NULL;
+    return eglQueryDeviceStringEXT((EGLDeviceEXT)handle, EGL_DRM_RENDER_NODE_FILE_EXT);
+}
+
+#ifdef VESPER_SDMA_PROBE
+static int radeon_sdma_probe_finish(int status) {
+    if (!radeon_context_release()) {
+        fprintf(stderr, "Vesper SDMA profile failed reason=egl_teardown\n");
+        return 1;
+    }
+    return status;
+}
+
+// Separate, single-purpose process. Never initialize the desktop renderer,
+// map a queue or submit test copies just to inspect the active EGL device.
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) return 2;
+    int status = 1;
+    if (radeon_context_headless() && radeon_device_check(0) == 1) {
+        const char *node = radeon_sdma_node();
+        int result = exec_anomalous_vesper_radeon_sdma_probe(node);
+        if (result == 1) status = 0;
+        if (result == 0) status = 3;
+    }
+    status = radeon_sdma_probe_finish(status);
+    fprintf(stderr, "Vesper SDMA preflight %s\n",
+            status == 0 ? "eligible" : status == 3 ? "refused" : "failed");
+    return status;
+}
+#endif
+
+static int radeon_sdma_output(void) {
+    const char *node = radeon_sdma_node();
 #ifdef VESPER_SDMA_VA
     int fd = exec_anomalous_vesper_radeon_sdma_open_va(node, frame_bytes);
 #else

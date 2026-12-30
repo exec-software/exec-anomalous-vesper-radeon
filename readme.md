@@ -145,6 +145,25 @@ format, work limits and withdrawal behavior.
 
 ## Use the 8060S copy engine
 
+To check the active EGL render node before starting QEMU, run
+`./scripts/sdma-probe.sh probe` with `NIL_SDK` set and the renderer and
+libdrm development packages installed. The [preflight](docs/adr/0018-check-the-active-sdma-profile.md)
+checks the live PCI header twice, SDMA version, ring zero and buffer
+alignment. It opens the render node read-only for inspection and makes no
+SDMA submissions. The ordinary surfaceless GL context is temporary.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Eligible for a fresh attempt. Startup checks the device again. |
+| 3 | Ny declined the observed profile and teardown succeeded. |
+| Other | Build, invocation, collection or release failed. |
+
+For example, `pci_subsystem_unavailable` means the live subsystem word
+read as all ones. Linux can still display a board ID recorded earlier.
+Vesper requires live evidence. Use `./djinn run -- uniscreen-sdma-prefer-run`
+in Anomalous to select regular OpenGL readback on a clean refusal. The
+strict SDMA targets always require their requested transfer mode.
+
 The [SDMA path](docs/adr/0010-submit-radeon-sdma-copies.md) replaces GL
 readback in the queued renderer. The booted workspace builds
 [two logical copy packets](docs/adr/0011-bind-guest-sdma-requests-to-private-slots.md)
@@ -178,6 +197,8 @@ Run these commands from the assembled OS root.
 
 ```sh
 ./djinn run -- vesper-sdma-policy-smoke
+./djinn run -- vesper-sdma-smoke
+./djinn run -- vesper-sdma-probe
 ./djinn run -- uniscreen-sdma-smoke
 ./djinn run -- uniscreen-sdma-run
 ./djinn run -- uniscreen-sdma-va-smoke
