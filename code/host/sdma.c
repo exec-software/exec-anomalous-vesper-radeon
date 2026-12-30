@@ -81,53 +81,89 @@ int64_t exec_anomalous_vesper_radeon_sdma_emit(int64_t index, int64_t value) {
     return 1;
 }
 
-static int sdma_policy(unsigned expected_words) {
+static int32_t sdma_evaluate(unsigned expected_words) {
     sdma.emitted = 0;
     sdma.expected = expected_words;
     sdma.building = 1;
     int32_t result = __ny_entry();
-    int valid = sdma.building && result == 0 && sdma.emitted == expected_words;
+    int valid = sdma.building && sdma.emitted == expected_words;
     sdma.building = 0;
-    return valid;
+    return valid ? result : -1;
+}
+
+static int sdma_policy(unsigned expected_words) {
+    return sdma_evaluate(expected_words) == 0;
+}
+
+static int sdma_profile_failed(const char *reason) {
+    fprintf(stderr, "Vesper SDMA profile failed reason=%s\n", reason);
+    return -1;
+}
+
+static int sdma_profile_refused(const char *reason) {
+    fprintf(stderr, "Vesper SDMA profile refused reason=%s\n", reason);
+    return 0;
 }
 
 static int sdma_profile(void) {
     struct stat info;
     if (fstat(sdma.fd, &info) || !S_ISCHR(info.st_mode) ||
-        drmGetNodeTypeFromFd(sdma.fd) != DRM_NODE_RENDER) return 0;
+        drmGetNodeTypeFromFd(sdma.fd) != DRM_NODE_RENDER) return sdma_profile_failed("render_node");
     drmVersionPtr version = drmGetVersion(sdma.fd);
-    if (!version) return 0;
+    if (!version) return sdma_profile_failed("driver_query");
     int driver = version->name && !strcmp(version->name, "amdgpu");
     drmFreeVersion(version);
-    if (!driver) return 0;
+    if (!driver) return sdma_profile_failed("driver");
     // Bind the observation to the opened render node, independent of bus
     // numbering. Compare only the five words consumed by the Ny classifier.
     char path[96];
     int len = snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/device/config",
                        major(info.st_rdev), minor(info.st_rdev));
-    if (len < 0 || (size_t)len >= sizeof(path)) return 0;
+    if (len < 0 || (size_t)len >= sizeof(path)) return sdma_profile_failed("pci_path");
     int config = open(path, O_RDONLY | O_CLOEXEC);
-    if (config < 0) return 0;
+    if (config < 0) return sdma_profile_failed("pci_open");
     uint32_t a[16], b[16];
     int valid = pread(config, a, sizeof(a), 0) == sizeof(a) &&
                 pread(config, b, sizeof(b), 0) == sizeof(b);
-    close(config);
-    if (!valid) return 0;
+    if (close(config)) return sdma_profile_failed("pci_close");
+    if (!valid) return sdma_profile_failed("pci_read");
     const unsigned offsets[] = {0, 1, 2, 3, 11};
     for (unsigned i = 0; i < 5; ++i) {
-        if (a[offsets[i]] != b[offsets[i]]) return 0;
+        if (a[offsets[i]] != b[offsets[i]]) return sdma_profile_failed("pci_changed");
         sdma.input[i] = a[offsets[i]];
     }
     uint32_t api_major, api_minor;
     struct drm_amdgpu_info_hw_ip ip = {0};
-    if (amdgpu_device_initialize(sdma.fd, &api_major, &api_minor, &sdma.gpu) ||
-        amdgpu_query_hw_ip_info(sdma.gpu, AMDGPU_HW_IP_DMA, 0, &ip)) return 0;
+    fprintf(stderr, "Vesper SDMA live PCI render=%u:%u identity=%08x class_revision=%08x "
+            "subsystem=%08x\n", major(info.st_rdev), minor(info.st_rdev), a[0], a[2], a[11]);
+    if (amdgpu_device_initialize(sdma.fd, &api_major, &api_minor, &sdma.gpu))
+        return sdma_profile_failed("device_query");
+    if (amdgpu_query_hw_ip_info(sdma.gpu, AMDGPU_HW_IP_DMA, 0, &ip))
+        return sdma_profile_failed("sdma_query");
+    fprintf(stderr, "Vesper SDMA ip=%06x rings=%08x start_alignment=%u size_alignment=%u\n",
+            ip.ip_discovery_version, ip.available_rings, ip.ib_start_alignment, ip.ib_size_alignment);
     sdma.input[5] = 1;
     sdma.input[6] = ip.ip_discovery_version;
     sdma.input[7] = ip.available_rings;
     sdma.input[8] = ip.ib_start_alignment;
     sdma.input[9] = ip.ib_size_alignment;
-    return sdma_policy(0);
+    // Only the Ny profile decides eligibility. Never replace unavailable
+    // PCI data with cached enumeration fields or a result from a prior run.
+    sdma.input[14] = 3;
+    int32_t reason = sdma_evaluate(0);
+    sdma.input[14] = 0;
+    switch (reason) {
+        case 0: return sdma_policy(0) ? 1 : sdma_profile_failed("policy");
+        case 10: return sdma_profile_refused(a[11] == UINT32_MAX ?
+                                            "pci_subsystem_unavailable" : "pci_invalid");
+        case 11: return sdma_profile_refused("memory_decode");
+        case 12: return sdma_profile_refused("board");
+        case 13: return sdma_profile_refused("sdma_version");
+        case 14: return sdma_profile_refused("ring_zero");
+        case 15: return sdma_profile_refused("ib_start_alignment");
+        case 16: return sdma_profile_refused("ib_size_alignment");
+        default: return sdma_profile_failed("policy");
+    }
 }
 
 // Reserve address space once. Ny assigns the ranges, permissions and both
@@ -387,16 +423,31 @@ void exec_anomalous_vesper_radeon_sdma_close(void) {
     fprintf(stderr, "Vesper SDMA teardown %s\n", clean ? "complete" : "failed");
 }
 
-static int sdma_open(const char *node, uint32_t bytes, int guest_va) {
-    if (sdma.fd >= 0 || stopping || !node || bytes != frame_size) return -1;
+static int sdma_bind(const char *node, int flags) {
+    if (sdma.fd >= 0 || stopping || !node) return sdma_profile_failed("unavailable");
     memset(&sdma, 0, sizeof(sdma));
-    sdma.guest_va = guest_va;
-    sdma.fd = open(node, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-    if (sdma.fd < 0) return -1;
-    const char *stage = "profile";
-    if (!sdma_profile()) goto failed;
+    sdma.fd = open(node, flags | O_CLOEXEC | O_NOFOLLOW);
+    if (sdma.fd < 0) return sdma_profile_failed("render_open");
+    int result = sdma_profile();
+    if (result != 1) {
+        exec_anomalous_vesper_radeon_sdma_close();
+        if (stopping) return sdma_profile_failed("teardown");
+    }
+    return result;
+}
 
-    stage = "guarded GPU arena";
+int exec_anomalous_vesper_radeon_sdma_probe(const char *node) {
+    int result = sdma_bind(node, O_RDONLY);
+    if (result != 1) return result;
+    exec_anomalous_vesper_radeon_sdma_close();
+    if (stopping) return sdma_profile_failed("teardown");
+    return 1;
+}
+
+static int sdma_open(const char *node, uint32_t bytes, int guest_va) {
+    if (bytes != frame_size || sdma_bind(node, O_RDWR) != 1) return -1;
+    sdma.guest_va = guest_va;
+    const char *stage = "guarded GPU arena";
     if (amdgpu_cs_ctx_create(sdma.gpu, &sdma.context) || !sdma_plan()) goto failed;
     stage = "GPU storage";
     if (!sdma_buffers()) goto failed;

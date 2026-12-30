@@ -4,7 +4,7 @@
 # Run from the assembled Anomalous root after building the matching image.
 set -euo pipefail
 usage() {
-    echo "expected run, check, reference, queue-run, queue-smoke, queue-reference, sdma-run, sdma-smoke, sdma-va-run or sdma-va-smoke" >&2
+    echo "expected run, check, reference, queue-run, queue-smoke, queue-reference, sdma-prefer-run, sdma-run, sdma-smoke, sdma-va-run or sdma-va-smoke" >&2
     exit 2
 }
 [[ $# == 1 ]] || usage
@@ -16,6 +16,16 @@ case "$1" in
     run|check) ;;
     reference) export LIBGL_ALWAYS_SOFTWARE=1 ;;
     queue-run|queue-smoke|queue-reference) module=queue ;;
+    sdma-prefer-run)
+        # Select once before launching the real renderer. A startup or
+        # transfer failure after selection must never retry another path.
+        scripts=$(cd "$(dirname "$0")" && pwd)
+        scratch=$(mktemp -d "${TMPDIR:-/tmp}/vesper-sdma-select.XXXXXXXX")
+        trap 'rm -r -- "$scratch"' EXIT
+        NIL_SDK="$PWD/runtime" "$scripts/sdma-probe.sh" build "$scratch/probe"
+        selected=$("$scripts/sdma-select.sh" "$scratch/probe")
+        "$scripts/uniscreen.sh" "$selected"
+        exit ;;
     sdma-va-run|sdma-va-smoke) module=queue; sdma=1; guest_va=1; mode="queue-${1#sdma-va-}" ;;
     sdma-run|sdma-smoke) module=queue; sdma=1; mode="queue-${1#sdma-}" ;;
     *) usage ;;

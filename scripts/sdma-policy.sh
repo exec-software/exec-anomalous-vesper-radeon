@@ -214,7 +214,29 @@ static void check_plan(int64_t base) {
     check(0, 36);
 }
 
+static void check_probe(void) {
+    const int reasons[] = {12, 11, 10, 10, 12, 12, 13, 14, 15, 16};
+    input[14] = 3;
+    check(0, 0);
+    for (int i = 0; i < 10; ++i) {
+        int64_t saved = input[i];
+        input[i] = i == 3 ? 0x10000 : i == 0 ? 0x15871002 : 0;
+        check(reasons[i], 0);
+        input[i] = saved;
+    }
+    input[4] = UINT32_MAX;
+    check(10, 0);
+    input[4] = 0x8d01103c;
+    for (int i = 10; i <= 13; ++i) {
+        input[i] = 1;
+        check(2, 0);
+        input[i] = 0;
+    }
+    input[14] = 0;
+}
+
 int main(void) {
+    check_probe();
     check(0, 0);
     for (int i = 0; i < 10; ++i) {
         int64_t saved = input[i];

@@ -27,6 +27,15 @@ fn exec_anomalous_vesper_radeon_sdma_test_profile() -> i64
   if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, 12) != 0 then return 14 end if
   if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, -1, 32) != 0 then return 15 end if
   if exec_anomalous_vesper_radeon_sdma_admit(board, ip, 1, 256, -1) != 0 then return 16 end if
+  let unavailable = exec_anomalous_vesper_radeon_probe(0x15861002, 2, 0x038000d1, 0, 0xffffffff, 1)
+  if exec_anomalous_vesper_radeon_sdma_profile(unavailable, ip, 1, 256, 32) != 10 then return 17 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(exec_anomalous_vesper_radeon_memory_disabled, ip, 1, 256, 32) != 11 then return 18 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(exec_anomalous_vesper_radeon_amd_family, ip, 1, 256, 32) != 12 then return 19 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(board, 0x060100, 1, 256, 32) != 13 then return 20 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(board, ip, 2, 256, 32) != 14 then return 21 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(board, ip, 1, 3, 32) != 15 then return 22 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(board, ip, 1, 256, 12) != 16 then return 23 end if
+  if exec_anomalous_vesper_radeon_sdma_profile(board, ip, 1, 256, 32) != 0 then return 24 end if
   return 0
 end fn
 

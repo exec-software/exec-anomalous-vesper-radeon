@@ -5,6 +5,11 @@
 
 #include <stdint.h>
 
+// A fresh read-only observation, never a reusable authorization. No SDMA
+// context, address range or buffers. Returns 1 if eligible, 0 for a clean
+// policy refusal and -1 if collection or teardown failed.
+int exec_anomalous_vesper_radeon_sdma_probe(const char *node);
+
 // One single-threaded Linux renderer. A successful open transfers the
 // exported descriptor to the caller. No physical GPU mapping crosses the guest link.
 int exec_anomalous_vesper_radeon_sdma_open(const char *node, uint32_t bytes);

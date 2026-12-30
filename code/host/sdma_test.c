@@ -28,10 +28,17 @@ enum { page = 4096, bytes = 1024 * 768 * 4, render_fd = 51, config_fd, export_fd
 static const char node[] = "/fixture/render";
 static int render, config, reads;
 static drmVersion version = {.name = "amdgpu"};
+static enum profile_fault {
+    reference, missing_subsystem, other_subsystem, changed_header, short_first, short_second, lost_config,
+    bad_ip, no_ring_zero, bad_start_alignment, bad_size_alignment, lost_device, lost_render
+} profile;
+static int probing, admission_only, snapshots, reject_before_release;
+static unsigned changed_word;
 
 int __wrap_open(const char *path, int flags, ...) {
     if (!strcmp(path, node)) {
-        assert(!render && flags == (O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+        int access = probing ? O_RDONLY : O_RDWR;
+        assert(!render && flags == (access | O_CLOEXEC | O_NOFOLLOW));
         render = 1;
         return render_fd;
     }
@@ -48,20 +55,28 @@ int __wrap_fstat(int fd, struct stat *info) {
 }
 
 ssize_t __wrap_pread(int fd, void *out, size_t count, off_t offset) {
-    const uint32_t words[16] = {0x15861002, 2, 0x038000d1, 0, [11] = 0x8d01103c};
-    assert(config && fd == config_fd && count == sizeof(words) && !offset);
-    memcpy(out, words, count);
+    uint32_t words[16] = {0x15861002, 0x48100407, 0x038000d1, 0x00800000, [11] = 0x8d01103c};
+    assert(config && fd == config_fd && count == sizeof(words) && !offset && reads < 2);
     ++reads;
+    if (profile == missing_subsystem || reject_before_release) words[11] = UINT32_MAX;
+    if (profile == other_subsystem) words[11] ^= 0x10000;
+    if (profile == changed_header && reads == 2) words[changed_word] ^= 1;
+    if ((profile == short_first && reads == 1) || (profile == short_second && reads == 2))
+        --count;
+    memcpy(out, words, count);
     return count;
 }
 
 int __wrap_close(int fd) {
     if (fd == config_fd) {
-        assert(config && reads == 2);
+        assert(config && reads == (profile == short_first ? 1 : 2));
+        ++snapshots;
         config = reads = 0;
+        if (profile == lost_config) return -1;
     } else {
         assert(fd == render_fd && render && !config);
         render = 0;
+        if (profile == lost_render) return -1;
     }
     return 0;
 }
@@ -146,15 +161,15 @@ int amdgpu_query_hw_ip_info(amdgpu_device_handle dev, unsigned type, unsigned in
                             struct drm_amdgpu_info_hw_ip *ip) {
     assert(dev == &device && device.live && type == AMDGPU_HW_IP_DMA && !instance);
     if (refuse()) return -1;
-    ip->ip_discovery_version = 0x060101;
-    ip->available_rings = 1;
-    ip->ib_start_alignment = 256;
-    ip->ib_size_alignment = 32;
+    ip->ip_discovery_version = profile == bad_ip ? 0x060100 : 0x060101;
+    ip->available_rings = profile == no_ring_zero ? 2 : 1;
+    ip->ib_start_alignment = profile == bad_start_alignment ? 8192 : 256;
+    ip->ib_size_alignment = profile == bad_size_alignment ? 64 : 32;
     return 0;
 }
 
 int amdgpu_cs_ctx_create(amdgpu_device_handle dev, amdgpu_context_handle *out) {
-    assert(dev == &device && device.live && !context.live);
+    assert(!admission_only && dev == &device && device.live && !context.live);
     if (refuse()) return -1;
     *out = &context;
     context.live = 1;
@@ -407,7 +422,7 @@ int amdgpu_cs_ctx_free(amdgpu_context_handle ctx) {
 int amdgpu_device_deinitialize(amdgpu_device_handle dev) {
     assert(dev == &device && device.live && !lists[0].live && !lists[1].live && !context.live);
     device.live = 0;
-    return 0;
+    return profile == lost_device ? -1 : 0;
 }
 
 static void check_released(void) {
@@ -415,6 +430,71 @@ static void check_released(void) {
     assert(!readback && cpu_maps == cpu_unmaps);
     assert(!lists[0].live && !lists[1].live && !bound && maps == unmaps);
     for (int i = 0; i < count; ++i) assert(slots[i].stage == empty);
+}
+
+// Probe and startup share the same board decision. A refusal must occur
+// before context creation, even if a later cleanup could hide the attempt.
+static void check_admission(enum profile_fault issue) {
+    profile = issue;
+    admission_only = 1;
+    int eligible = issue == reference && !fail_at;
+    int incompatible = issue == missing_subsystem || issue == other_subsystem || issue == bad_ip ||
+                       issue == no_ring_zero || issue == bad_start_alignment || issue == bad_size_alignment;
+    int probe_only = eligible || issue == lost_device || issue == lost_render;
+    for (int mode = 0; mode < (probe_only ? 1 : 3); ++mode) {
+        probing = mode == 0;
+        acquisition = snapshots = 0;
+        if (probing) {
+            assert(exec_anomalous_vesper_radeon_sdma_probe(node) == (eligible ? 1 : incompatible ? 0 : -1));
+        } else if (mode == 1) {
+            assert(exec_anomalous_vesper_radeon_sdma_open(node, bytes) == -1);
+        } else {
+            assert(exec_anomalous_vesper_radeon_sdma_open_va(node, bytes) == -1);
+        }
+        assert(snapshots == 1);
+        if (issue == changed_header || issue == short_first || issue == short_second || issue == lost_config)
+            assert(!acquisition);
+        else
+            assert(acquisition == (fail_at ? fail_at : 2));
+        assert(!fixed_requests && !next_slot && !maps && !cpu_attempts && !submits);
+        check_released();
+    }
+    admission_only = probing = 0;
+    profile = reference;
+}
+
+static void check_discovery(void) {
+    check_admission(reference);
+    check_admission(missing_subsystem);
+    check_admission(other_subsystem);
+    const unsigned offsets[] = {0, 1, 2, 3, 11};
+    for (unsigned i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        changed_word = offsets[i];
+        check_admission(changed_header);
+    }
+    check_admission(short_first);
+    check_admission(short_second);
+    check_admission(lost_config);
+    check_admission(bad_ip);
+    check_admission(no_ring_zero);
+    check_admission(bad_start_alignment);
+    check_admission(bad_size_alignment);
+    for (fail_at = 1; fail_at <= 2; ++fail_at) check_admission(reference);
+    fail_at = 0;
+    check_admission(reference);
+
+    // A failed release may retire the process. Isolate it from other cases.
+    for (int i = 0; i < 4; ++i) {
+        pid_t pid = fork();
+        assert(pid >= 0);
+        if (!pid) {
+            reject_before_release = i >= 2;
+            check_admission((i & 1) ? lost_render : lost_device);
+            _exit(0);
+        }
+        int status;
+        assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
 }
 
 // Closing again must not retry an uncertain release or free any part
@@ -592,6 +672,9 @@ static void check_copy(enum fault failure) {
     assert(!exec_anomalous_vesper_radeon_sdma_prepare(1, 0, logical[0]));
     assert(!exec_anomalous_vesper_radeon_sdma_prepare_va(1, 0, guest[0]));
     check_ticket(2);
+    // A probe cannot take over the active renderer or invalidate its ticket.
+    assert(exec_anomalous_vesper_radeon_sdma_probe(node) == -1);
+    assert(render && device.live && context.live && !exec_anomalous_vesper_radeon_sdma_stopping());
     fault = failure;
     int complete = fault == good || fault == release_error;
     assert(exec_anomalous_vesper_radeon_sdma_copy(pixels, bytes) == complete);
@@ -819,6 +902,7 @@ static void check_protocol(unsigned step, enum alteration change) {
 }
 
 int main(void) {
+    check_discovery();
     for (unsigned step = 1; step <= 13; ++step) {
         if (step <= 12) check_protocol(step, truncate_steps);
         check_protocol(step, change_action);
