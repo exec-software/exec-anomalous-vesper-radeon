@@ -140,10 +140,61 @@ uint paint_corner_coverage(ivec2 p, ivec4 pos, int radius) {
     return hits;
 }
 
+// Ember tide matches the signed integer reference in uniscreen_tide.rs.
+// The sealed record supplies a phase and a palette, never shader source.
+int paint_tide_wave(int angle) {
+    int t = angle & 4095;
+    int value = (t * (4096 - t)) >> 10;
+    return (angle & 4096) == 0 ? value : -value;
+}
+
+int paint_tide_bloom(int distance) {
+    int a = max(4096 - abs(distance), 0);
+    return (a * a) >> 16;
+}
+
+int paint_tide_silk(int distance, int twist) {
+    int fold = distance < 0 ? -distance * 4 : distance;
+    int light = paint_tide_bloom(fold);
+    int stripe = paint_tide_wave(distance * 38 + twist) + 4096;
+    int ridge = (stripe * stripe) >> 14;
+    int filament = (ridge * ridge) >> 16;
+    return ((light * (112 + filament)) >> 8) + (paint_tide_bloom(distance * 12) >> 2);
+}
+
+uvec3 paint_ember_tide(ivec2 p, ivec2 settings) {
+    int x = p.x;
+    int y = p.y;
+    int t = settings.x * 16;
+    int a = paint_tide_wave(6 * x + 2 * y + t + 3700);
+    int b = paint_tide_wave(3 * x - 4 * y - t + 700);
+    int swirl = paint_tide_wave(3 * y - 2 * x + (a >> 2) + 4600);
+    int u = 16 * y + 5 * x - 8512 + (a >> 1) + (b >> 2);
+    int upper = u + 3536 + (swirl >> 1);
+    int lower = u - 3568 + (paint_tide_wave(8 * x + (b >> 1) + t) >> 2);
+    int edge = paint_tide_silk(upper, 6 * x + t) + paint_tide_silk(-lower, 3 * x - t);
+    int middle = paint_tide_silk(u, 5 * y + t);
+    int glow = paint_tide_bloom(upper >> 1) + paint_tide_bloom(lower >> 1);
+    int cool = paint_tide_bloom((u + swirl) >> 1);
+    int dither = ((x * 171 + y * 231) ^ (x * y * 13)) & 255;
+    ivec3 colour;
+    if (settings.y != 0) {
+        colour = ivec3(240 * 256 + 9 * edge - 44 * middle - 24 * cool,
+                       234 * 256 - 48 * edge - 23 * glow - 9 * cool,
+                       224 * 256 - 59 * edge - 32 * glow + 10 * middle);
+    } else {
+        colour = ivec3(20 * 256 + 175 * edge + 36 * glow + 15 * middle,
+                       19 * 256 + 66 * edge + 10 * glow + 37 * middle + 10 * cool,
+                       24 * 256 + 29 * edge + 9 * glow + 41 * middle + 18 * cool);
+    }
+    return uvec3(clamp((colour + dither) >> 8, 0, 255));
+}
+
 uvec3 paint_primitive(ivec2 p, command op, uvec3 dst) {
     uint tag = op.ink.w;
     if (tag == 2u) return paint_gradient_radial(p, op, dst);
     if (tag == 3u) return paint_gradient_vignette(p, op, dst);
+    if (tag == 4u) return paint_ember_tide(p, op.pos.xy);
     if (tag >= 32u && tag <= 126u) {
         ivec2 d = p - op.pos.xy;
         if (any(lessThan(d, ivec2(0))) || any(greaterThanEqual(d, op.pos.zw))) return dst;

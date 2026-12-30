@@ -5,7 +5,9 @@ Driver repositories use `exec-anomalous-vesper-<project>`. The first target is t
 Radeon 8060S. This pre-alpha provides native **device discovery** and
 a **hosted GPU compositor** for the Uniscreen desktop. On Linux, it can
 render either the linked desktop or a live scene from Anomalous in QEMU.
-For queued scenes the final paint shader packs the RGB8 frame the guest consumes.
+The [Ember tide canvas](docs/adr/0019-render-ember-tide-as-a-canvas-source.md)
+uses the same paint pass as the other desktop layers. For queued scenes
+the final paint shader packs the RGB8 frame the guest consumes.
 
 The [freestanding Ny classifier](code/vesper/radeon.ny) accepts a bounded PCI
 observation from the kernel. A QEMU guest can identify its virtual display
@@ -90,6 +92,12 @@ then links the same object into an isolated build directory for this run.
 Only use trusted builds. Linux owns the GPU and monitor throughout.
 **Settings → Display** identifies the renderer and the scanout owner.
 Press **Q** on the desk to exit.
+
+Press **C**, select **Ember tide**, press **Enter**, then **Esc**.
+**M** toggles motion and **T** switches between light and dark. Oculus
+supplies the phase so the CPU can replay the same pattern if a queue
+retires. The renderer accepts only the built-in effect through this
+command. Use the matching workspace service and Oculus revisions.
 
 The checks compare every rendered pixel with the guest CPU rasterizer.
 Use an empty existing directory in `ANOMALOUS_RADEON_CAPTURE` to retain

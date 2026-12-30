@@ -111,6 +111,7 @@ extern "C" fn exec_anomalous_vessel_workspace_advance(ascii: i64, size: i64) -> 
 fn push(op: primitive) -> i64 {
     with_session(|s| {
         assert!(s.operations.len() < capacity);
+        assert!(s.layers.accepts(s.operations.len(), &op));
         s.operations.push(op);
         0
     })
@@ -161,6 +162,10 @@ extern "C" fn exec_anomalous_vessel_workspace_radial(
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_vignette(rgb: i64, alpha: i64, start: i64) -> i64 {
     push(primitive::edge_wash(rgb, alpha, start))
+}
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_ember_tide(phase: i64, light: i64) -> i64 {
+    push(primitive::ember_tide(phase, light))
 }
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_glyph(
