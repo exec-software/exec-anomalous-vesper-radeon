@@ -129,6 +129,14 @@ Blur inputs and the linked desktop keep their interleaved RGBA format.
 The private readback remains 3 MiB. Only the 2.25 MiB RGB prefix enters
 the shared region.
 
+The Linux launcher can pass a private [completion socket](docs/adr/0017-hint-queue-completion.md)
+to `queue FD --wake-fd N` or `queue-reference FD --wake-fd N`.
+Use the sealed queue descriptor for `FD` and one end of an unnamed
+Unix stream socketpair for `N`. The renderer attempts one byte after
+publishing each success or refusal. The guest always checks the shared
+result and retains a timer deadline. Omitting `--wake-fd N` keeps the
+original timer-only path. The socket carries no pixels or device access.
+
 Both headless targets check startup and refusals, compare each result with
 the CPU rasterizer, then check QEMU scanout and recovery from a paused
 renderer. The interactive target omits the CPU comparison. See

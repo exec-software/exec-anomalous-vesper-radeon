@@ -4,6 +4,7 @@
 from contextlib import contextmanager
 import fcntl
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -74,8 +75,26 @@ class Queue(unittest.TestCase):
                 else:
                     self.assertIn(b"size-sealed", result.stderr)
 
+    def test_wake_descriptor(self):
+        named, peer = socket.socketpair()
+        datagram, other = socket.socketpair(type=socket.SOCK_DGRAM)
+        with named, peer, datagram, other, socket.socket(socket.AF_UNIX) as idle, region() as fd:
+            named.bind(b"")  # Linux assigns a private abstract name.
+            inherited = (fd, idle.fileno(), named.fileno(), peer.fileno(), datagram.fileno())
+            invalid = [["--wake-fd", str(n)] for n in (1, -1, *inherited)]
+            invalid.extend([["--wake-fd"], ["--wake-fd", "bad"],
+                            ["--wake-fd", "3", "extra"], ["--other", "3"]])
+            for args in invalid:
+                with self.subTest(args=args):
+                    result = subprocess.run([binary, "queue", str(fd), *args], pass_fds=inherited,
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"--wake-fd", result.stderr)
+                    self.assertEqual(os.pread(fd, 152, 0), bytes(152))
+                    self.assertEqual(result.stdout, b"")
+
     @contextmanager
-    def online(self, verify=True):
+    def online(self, verify=True, wake=None):
         env = os.environ.copy()
         if verify:
             env["ANOMALOUS_RADEON_QUEUE_VERIFY"] = "1"
@@ -84,9 +103,11 @@ class Queue(unittest.TestCase):
         if reference:
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         backend = "queue-reference" if reference else "queue"
-        with region() as fd, subprocess.Popen([binary, backend, str(fd)], pass_fds=(fd,),
-                                              env=env, stdout=subprocess.PIPE,
-                                              stderr=subprocess.PIPE) as process:
+        args = [] if wake is None else ["--wake-fd", str(wake.fileno())]
+        extra = () if wake is None else (wake.fileno(),)
+        with region() as fd, subprocess.Popen([binary, backend, str(fd), *args],
+                                              pass_fds=(fd, *extra), env=env,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 self.await_word(process, fd, 0, 0x31515256)
                 self.assertEqual(os.pread(fd, 44, 4), struct.pack(
@@ -105,6 +126,56 @@ class Queue(unittest.TestCase):
             if time.monotonic() > deadline:
                 self.fail(f"timed out waiting for {value} at {offset}")
             time.sleep(0.001)
+
+    def test_wake_publication(self):
+        sender, receiver = socket.socketpair()
+        with sender, receiver, self.online(wake=sender) as (process, fd):
+            sender.close()
+            with self.assertRaises(BlockingIOError):
+                receiver.recv(1, socket.MSG_DONTWAIT)
+            receiver.settimeout(15)
+            submit(fd, 1, rectangle)
+            self.assertEqual(receiver.recv(2), b"\x01")
+            self.assertEqual(os.pread(fd, 8, 20), struct.pack("<2I", 1, 1))
+            pixels = colour * (1024 * 768)
+            self.assertTrue(os.pread(fd, len(pixels), frame) == pixels)
+            if sdma:
+                self.assertEqual(os.pread(fd, 8, 88), struct.pack("<2I", 1, 1))
+            if guest_va:
+                self.assertEqual(os.pread(fd, 8, 144), struct.pack("<Q", 0x200904000))
+
+            submit(fd, 3, rectangle)  # A skipped generation retires the queue.
+            self.assertEqual(receiver.recv(2), b"\x01")
+            self.assertEqual(os.pread(fd, 8, 20), struct.pack("<2I", 3, 2))
+            self.assertTrue(os.pread(fd, len(pixels), frame) == pixels)
+            _, err = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 1, err)
+            self.assertEqual(receiver.recv(1), b"")
+
+    def test_wake_loss(self):
+        for loss in ("full", "closed"):
+            sender, receiver = socket.socketpair()
+            with self.subTest(loss=loss), sender, receiver, self.online(wake=sender) as (process, fd):
+                if loss == "full":
+                    sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                    # Fill the shared send buffer without making the descriptor
+                    # nonblocking. The renderer must bound its own send.
+                    with self.assertRaises(BlockingIOError):
+                        for _ in range(1024):
+                            sender.send(b"x", socket.MSG_DONTWAIT)
+                else:
+                    receiver.close()
+                sender.close()
+                # A renderer stuck after its first publication cannot finish a second.
+                for sequence in (1, 2):
+                    submit(fd, sequence, rectangle)
+                    self.await_word(process, fd, 20, sequence)
+                    self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
+                submit(fd, 4, rectangle)
+                _, err = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 1, err)
+                self.assertIn(b"invalid request", err)
+                self.assertEqual(os.pread(fd, 8, 20), struct.pack("<2I", 4, 2))
 
     @unittest.skipUnless(sdma, "dedicated SDMA host only")
     def test_sdma_lifetime(self):

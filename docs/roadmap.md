@@ -28,6 +28,9 @@
 - [GPU packing for queued scenes](adr/0016-pack-queue-rgb-in-the-paint-shader.md)
   in the final paint pass. The renderer publishes the RGB8 prefix of
   private staging directly after validation. SDMA still copies 3 MiB.
+- [Optional completion hints](adr/0017-hint-queue-completion.md) from
+  the Linux renderer. A guest can recheck a published result before its
+  next timer tick. Lost hints leave the existing recovery path intact.
 
 ## Before native GPU rendering
 

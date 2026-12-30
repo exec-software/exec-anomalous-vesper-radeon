@@ -61,22 +61,30 @@ unsafe extern "C" {
     fn exec_anomalous_vesper_radeon_sdma_receipt_va(sequence: u32) -> u64;
     fn exec_anomalous_vesper_radeon_queue_map(fd: i32, size: usize) -> *mut AtomicU32;
     fn exec_anomalous_vesper_radeon_queue_unmap(base: *mut AtomicU32, size: usize);
+    fn exec_anomalous_vesper_radeon_queue_wake_valid(fd: i32) -> i32;
+    fn exec_anomalous_vesper_radeon_queue_wake(fd: i32);
 }
 
-struct queue(NonNull<AtomicU32>);
+struct queue {
+    base: NonNull<AtomicU32>,
+    wake_fd: Option<i32>,
+}
 
 impl Drop for queue {
     fn drop(&mut self) {
         // SAFETY: map returns one owned mapping of the requested length.
-        unsafe { exec_anomalous_vesper_radeon_queue_unmap(self.0.as_ptr(), region_size) }
+        unsafe { exec_anomalous_vesper_radeon_queue_unmap(self.base.as_ptr(), region_size) }
     }
 }
 
 impl queue {
-    fn open(fd: i32) -> Option<Self> {
+    fn open(fd: i32, wake_fd: Option<i32>) -> Option<Self> {
         // SAFETY: the Linux adapter checks the descriptor, size and seals.
         let base = unsafe { exec_anomalous_vesper_radeon_queue_map(fd, region_size) };
-        let shared = Self(NonNull::new(base)?);
+        let shared = Self {
+            base: NonNull::new(base)?,
+            wake_fd,
+        };
         (0..header_bytes)
             .step_by(4)
             .all(|at| shared.load(at) == 0)
@@ -87,7 +95,7 @@ impl queue {
         assert!(at < region_size && at % 4 == 0);
         // SAFETY: mmap is page aligned and cannot be shrunk. Every access
         // is an aligned atomic word wholly inside this live mapping.
-        unsafe { self.0.add(at / 4).as_ref() }
+        unsafe { self.base.add(at / 4).as_ref() }
     }
 
     fn load(&self, at: usize) -> u32 {
@@ -205,6 +213,11 @@ impl queue {
         }
         self.store(status, if rgb.is_some() { 1 } else { 2 });
         self.word(completion).store(sequence.to_le(), Release);
+        if let Some(fd) = self.wake_fd {
+            // SAFETY: The validated socket stays open for the process lifetime.
+            // The adapter attempts one nonblocking send after publication.
+            unsafe { exec_anomalous_vesper_radeon_queue_wake(fd) }
+        }
     }
 }
 
@@ -334,9 +347,24 @@ fn main() -> Result<(), &'static str> {
     let fd = args
         .next()
         .and_then(|s| s.parse().ok())
-        .filter(|_| args.next().is_none())
-        .ok_or("expected one inherited descriptor")?;
-    let shared = queue::open(fd).ok_or("expected a fresh, size-sealed 4 MiB queue")?;
+        .ok_or("expected an inherited queue descriptor")?;
+    let wake_fd = match args.next().as_deref() {
+        None => None,
+        Some("--wake-fd") => {
+            let wake = args
+                .next()
+                .and_then(|s| s.parse().ok())
+                .filter(|_| args.next().is_none())
+                .ok_or("expected --wake-fd N")?;
+            // SAFETY: Check the inherited descriptor before opening any device.
+            if wake == fd || unsafe { exec_anomalous_vesper_radeon_queue_wake_valid(wake) } != 1 {
+                return Err("--wake-fd requires an unnamed Unix stream socketpair");
+            }
+            Some(wake)
+        }
+        _ => return Err("expected optional --wake-fd N"),
+    };
+    let shared = queue::open(fd, wake_fd).ok_or("expected a fresh, size-sealed 4 MiB queue")?;
     let backend = renderer::open(false, software, true).ok_or("renderer unavailable")?;
     let result = serve(shared, backend as u32 + 2);
     renderer::close();
