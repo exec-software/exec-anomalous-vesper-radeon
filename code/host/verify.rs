@@ -51,11 +51,31 @@ pub const steps: &[(&str, i64)] = &[
     ("other-desk", 50),
     ("live", -2),
     ("animated", 50),
-    ("paused", 16),
+    // Open Canvas on the light Input desk with one particle tick elapsed.
+    ("paused", 46),
+    ("tide-canvas", 208),
+    ("tide-plain-row", 208),
+    ("tide-particles-row", 208),
+    ("tide-source-row", 28),
+    ("tide-applied", 1),
+    ("tide-light", 50),
+    ("tide-live", -2),
+    ("tide-animated", 50),
+    ("tide-paused", 20),
+    ("tide-dark", 16),
 ];
 
 pub fn fixtures(s: &mut session) {
     s.render("empty");
+    for (name, phase, light) in [
+        ("tide-dark-first", 0, 0),
+        ("tide-dark-last", 511, 0),
+        ("tide-light-first", 0, 1),
+        ("tide-light-last", 511, 1),
+    ] {
+        s.operations.push(primitive::ember_tide(phase, light));
+        s.render(name);
+    }
     s.operations.extend([
         primitive::rectangle(0, 0, 1024, 768, 0x03214a),
         primitive::gradient(-35, 767, 4096, 4095, 0x90aabb, 255),
@@ -87,8 +107,21 @@ pub fn fixtures(s: &mut session) {
 }
 
 pub fn compare(name: &str, pixels: &[u32], layers: &composition, ops: &[primitive], blur: u32) {
-    // Independent marks from the guest smoke test catch an incorrectly
-    // replayed input sequence even when both compositors agree on its output.
+    // A visual comparison alone would pass if both renderers still drew
+    // the previous source. Check activation, idle progress and pause too.
+    let tide = match name {
+        "tide-applied" | "tide-light" | "tide-live" => Some((1, 1)),
+        "tide-animated" | "tide-paused" => Some((2, 1)),
+        "tide-dark" => Some((2, 0)),
+        _ => None,
+    };
+    if let Some((phase, light)) = tide {
+        layers.visit(&ops[..1], |group, _, _, tag, pos, _| {
+            assert_eq!((group, tag, pos), (0, 4, [phase, light, 0, 0]), "{name}");
+        });
+        assert_eq!(blur != 0, name == "tide-applied");
+    }
+    // Independent marks from the guest smoke test check input replay.
     let mark = match name {
         "desktop" | "cards-free" => Some((65, 195, 0x994132)),
         "cards-stage" | "cards-reverse" => Some((50, 94, 0x8a3d2f)),

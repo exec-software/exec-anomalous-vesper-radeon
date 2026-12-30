@@ -88,7 +88,9 @@ impl packet {
                 pos = [x, y, rx, ry];
                 [x - rx + 1, y - ry + 1, x + rx, y + ry]
             }
-            3 => [0, 0, width as i32, height as i32],
+            // Vignette and Ember tide each cover the full target. The latter
+            // carries its phase and light theme flag in pos.xy.
+            3 | 4 => [0, 0, width as i32, height as i32],
             32..=126 => {
                 let size = end;
                 pos = [x - 8, y - size / 4, size + 8, size + 2 * (size / 4)];

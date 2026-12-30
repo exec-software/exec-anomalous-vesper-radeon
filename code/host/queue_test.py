@@ -3,6 +3,7 @@
 """Exercise the queue executable with isolated, ephemeral Linux descriptors."""
 from contextlib import contextmanager
 import fcntl
+from hashlib import sha256
 import os
 import socket
 import struct
@@ -42,6 +43,10 @@ def transfer(sequence):
         return [sequence, slot, 1, 0x2fffff, 0, 0x1000, 2, dst, 2, 0,
                 0x1000, 2, 0x300000, 1, dst, 2, 0x300000, 2, ib, 2, 4096, 1]
     return [sequence, slot, 1, 0x2fffff, 0, 0x10000000, 0, 0x20000000 + slot * 0x400000, 0, 0]
+
+
+def ember_tide(phase, light):
+    return struct.pack("<4h3sB", phase, light, 0, 0, bytes(3), 4)
 
 
 def submit(fd, sequence, records, ops=1, layers=0, blur=0, length=None, packet=None):
@@ -266,6 +271,20 @@ class Queue(unittest.TestCase):
             self.assertIn(b"Vesper queue verified sequence 1", err)
             self.assertIn(b"Vesper queue verified sequence 2", err)
 
+    def test_ember_tide(self):
+        # Verification checks every queued RGB byte against CPU rows. Require
+        # visible changes and a repeatable start even if both paths agree.
+        with self.online() as (process, fd):
+            samples = []
+            for sequence, (phase, light) in enumerate(
+                    [(0, 0), (511, 0), (0, 1), (511, 1), (0, 0)], 1):
+                submit(fd, sequence, ember_tide(phase, light))
+                self.await_word(process, fd, 20, sequence)
+                self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
+                samples.append(sha256(os.pread(fd, 1024 * 768 * 3, frame)).digest())
+            self.assertEqual(len(set(samples[:4])), 4)
+            self.assertEqual(samples[0], samples[4])
+
     def test_rgb_word_boundaries(self):
         # Each four-pixel group crosses three queue words. Give each pixel
         # a distinct colour at both edges of adjacent rows and both ends
@@ -303,6 +322,8 @@ class Queue(unittest.TestCase):
                 self.assertEqual(err.count(b"Vesper queue verified sequence "), 3 if verify else 0)
 
     def test_refusals(self):
+        tide = ember_tide(0, 0)
+        group = struct.pack("<5HBx", 0, 0, 0, 1024, 768, 255)
         glyph = struct.pack("<4h3sB", 10, 48, 96, 168, colour, ord("A"))
         for name, sequence, records, fields in [
                 ("gap", 2, rectangle, {}),
@@ -310,6 +331,12 @@ class Queue(unittest.TestCase):
                 ("size", 1, rectangle, {"length": 13}),
                 ("blur", 1, rectangle, {"blur": 1}),
                 ("tag", 1, rectangle[:-1] + b"\x7f", {}),
+                ("tide-phase", 1, ember_tide(512, 0), {}),
+                ("tide-theme", 1, ember_tide(0, 2), {}),
+                ("tide-colour", 1, tide[:8] + colour + tide[11:], {}),
+                ("tide-layer", 1, group + tide, {"layers": 1}),
+                ("tide-late", 1, rectangle + tide, {"ops": 2}),
+                ("tide-twice", 1, tide * 2, {"ops": 2}),
                 ("tiles", 1, rectangle * 86, {"ops": 86}),
                 ("atlas", 1, glyph * 71, {"ops": 71})]:
             with self.subTest(name=name), self.online() as (process, fd):
