@@ -146,6 +146,24 @@ frames three and four are the only edits. The same variable works with
 this five-frame check even when a Canvas seed is present. Leave both
 variables unset for the full desktop check.
 
+### Replay named Reactor views
+
+The [linked Views adapter](docs/adr/0023-replay-named-reactor-views.md)
+reads 24 decimal words from `ANOMALOUS_RADEON_VIEWS`. To replay a saved
+collection, copy the numbers from a `workspace.views_applied` record
+in order, separated by commas. This example seeds a Workspace child
+named **Zz** and leaves all other slots empty.
+
+```sh
+views=4804406534186,378346330664,1690,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ANOMALOUS_RADEON_VIEWS="$views" ./djinn run -- uniscreen-radeon-run
+```
+
+Press **R**, type `zz` and press **Enter** to recall it. Resizing a card
+changes the live desk. Replacing the saved view publishes the full
+collection after presentation. The linked renderer writes no profile
+files. Booted guests use their own launch records.
+
 ## Render a booted Uniscreen guest
 
 Use the same Linux requirements, Python 3 with memfd support and x86-64

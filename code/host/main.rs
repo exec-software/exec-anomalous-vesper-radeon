@@ -31,6 +31,7 @@ struct session {
     desks_seed: Option<[i64; 4]>,
     desks_pending: Option<[i64; 4]>,
     desks_applied: Option<[i64; 4]>,
+    views: desks::views,
     operations: Vec<primitive>,
     layers: composition,
     packet: scene::packet,
@@ -117,6 +118,7 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
         11 => with_session(|s| i64::from(s.canvas_seed)),
         12 => with_session(|s| i64::from(s.backend)),
         14..=17 => with_session(|s| s.desks_seed.map_or(0, |words| words[index as usize - 14])),
+        18..=41 => with_session(|s| s.views.launch[index as usize - 18]),
         _ => 0,
     }
 }
@@ -146,6 +148,17 @@ extern "C" fn exec_anomalous_vessel_workspace_desks_profile(
         s.desks_pending = Some(words);
         1
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_views_profile(
+    slot: i64,
+    left: i64,
+    right: i64,
+    name0: i64,
+    name1: i64,
+) -> i64 {
+    with_session(|s| i64::from(s.views.stage(slot, [left, right, name0, name1])))
 }
 
 #[unsafe(no_mangle)]
@@ -282,6 +295,13 @@ extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
                 r#"{{"schema":1,"event":"workspace.desks_applied","level":"info","sequence":{sequence},"desks":[{a},{b},{c},{d}]}}"#
             );
         }
+        if let Some(words) = s.views.presented() {
+            let sequence = s.frame;
+            let views = words.map(|word| word.to_string()).join(",");
+            println!(
+                r#"{{"schema":1,"event":"workspace.views_applied","level":"info","sequence":{sequence},"views":[{views}]}}"#
+            );
+        }
         0
     })
 }
@@ -343,6 +363,8 @@ fn main() {
         desks_seed,
         desks_pending: None,
         desks_applied: desks_seed,
+        views: desks::views::seed(std::env::var("ANOMALOUS_RADEON_VIEWS").ok().as_deref())
+            .unwrap_or_default(),
         operations: Vec::with_capacity(capacity),
         layers: composition::new(),
         packet: scene::packet::default(),
@@ -364,6 +386,7 @@ fn main() {
         assert_eq!(current.frame, current.steps().len());
         assert_eq!(current.canvas_pending, None);
         assert_eq!(current.desks_pending, None);
+        assert_eq!(current.views.pending, None);
         assert_eq!(status, 0);
         println!("Uniscreen matched all {} guest frames", current.frame);
     }
