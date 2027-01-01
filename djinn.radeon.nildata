@@ -2,7 +2,7 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "radeon"
-  version is "v1-rc.14"
+  version is "v15"
   tags is an array
     item is "freestanding"
     item is "ny"
@@ -15,7 +15,7 @@ object
   build is an object
     driver is "project-unit"
     licenseFile is "license"
-    versionFile is "version"
+    versionFile is "VERSION"
     packageFiles is an array
       item is "code"
       item is "contributors.md"
