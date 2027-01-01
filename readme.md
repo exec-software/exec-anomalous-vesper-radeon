@@ -146,6 +146,13 @@ frames three and four are the only edits. The same variable works with
 this five-frame check even when a Canvas seed is present. Leave both
 variables unset for the full desktop check.
 
+### Inspect the last rendered scene
+
+The linked Session dial can read [scene usage](docs/adr/0024-report-linked-scene-usage.md)
+from the previous completed frame. The two counters measure draw commands
+and explicit compositor layers. Their limits come from Workspace. The dial
+does not sample the graphics processor.
+
 ### Replay named Reactor views
 
 The [linked Views adapter](docs/adr/0023-replay-named-reactor-views.md)

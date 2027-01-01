@@ -34,6 +34,7 @@ struct session {
     views: desks::views,
     operations: Vec<primitive>,
     layers: composition,
+    usage: [i64; 2],
     packet: scene::packet,
     pixels: Vec<u32>,
 }
@@ -65,6 +66,7 @@ impl session {
                 packet.blur,
             );
         }
+        self.usage = self.layers.usage_words(self.operations.len());
         self.operations.clear();
         self.layers = composition::new();
     }
@@ -119,6 +121,7 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
         12 => with_session(|s| i64::from(s.backend)),
         14..=17 => with_session(|s| s.desks_seed.map_or(0, |words| words[index as usize - 14])),
         18..=41 => with_session(|s| s.views.launch[index as usize - 18]),
+        42..=43 => with_session(|s| s.usage[index as usize - 42]),
         _ => 0,
     }
 }
@@ -367,12 +370,14 @@ fn main() {
             .unwrap_or_default(),
         operations: Vec::with_capacity(capacity),
         layers: composition::new(),
+        usage: [0; 2],
         packet: scene::packet::default(),
         pixels: Vec::new(),
     };
     if check {
         current.pixels.resize(raster::width * raster::height, 0);
         verify::fixtures(&mut current);
+        current.usage = [0; 2];
     }
     active.set(Some(current));
     let mut region = arena([0; 4096]);

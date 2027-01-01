@@ -152,7 +152,9 @@ pub fn desks_frame(s: &session, seed: [i64; 4]) {
 }
 
 pub fn fixtures(s: &mut session) {
+    assert_eq!(s.usage, [0; 2]);
     s.render("empty");
+    assert_eq!(s.usage, [1792 << 16, 24 << 16]);
     for (palette, prefix) in [(0, "tide"), (1, "lagoon"), (2, "iris")] {
         for (suffix, phase, light) in [
             ("dark-first", 0, 0),
@@ -183,6 +185,7 @@ pub fn fixtures(s: &mut session) {
     s.operations
         .push(primitive::rectangle(0, 0, 1024, 768, 0xffffff));
     s.render("limits");
+    assert_eq!(s.usage, [(1792 << 16) | 10, (24 << 16) | 2]);
     assert!(s.layers.begin(0, 0, 0, 1024, 768, 255));
     s.operations
         .push(primitive::rounded(0, 0, 1024, 768, 29, 0xf7b812));
@@ -193,6 +196,7 @@ pub fn fixtures(s: &mut session) {
     s.operations
         .push(primitive::character(207, 0, 77, 0x118833, 81));
     s.render("blur-boundary");
+    assert_eq!(s.usage, [(1792 << 16) | 2, (24 << 16) | 24]);
 }
 
 pub fn compare(name: &str, pixels: &[u32], layers: &composition, ops: &[primitive], blur: u32) {
