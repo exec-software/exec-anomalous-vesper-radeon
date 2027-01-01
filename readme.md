@@ -22,8 +22,10 @@ Device discovery alone gives no evidence of rendering or display ownership.
 
 Use an external [Execute starter kit](https://github.com/exec-software/exec/blob/925ae6aa0307f48cfb05fc502fb34730ae0de5f4/docs/projects.md)
 with project-unit support. Set `KIT` to its absolute path and `NIL_SDK`
-to a compatible SDK. Run in the Git checkout with the source files and
-manifest staged or committed.
+to a compatible SDK. Install `clang-18` and GNU binutils for the
+[scalar aperture objects](docs/adr/0025-build-scalar-radeon-aperture-objects.md).
+Run in the Git checkout with the source files and manifest staged or
+committed.
 
 ```sh
 djinn="$KIT/.execute/djinn.an"
@@ -43,7 +45,8 @@ also includes an older kit for the audit below.
 
 ## Run the evidence checks
 
-Use x86-64 Linux, Bash, GNU coreutils, awk, binutils, a C11 compiler and a NIL SDK. Set `NIL_SDK` to
+Use x86-64 Linux, Bash, GNU coreutils, awk, binutils, a C11 compiler,
+Clang 18 and a NIL SDK. Set `NIL_SDK` to
 the directory containing `nilcompiler`, `nilinterpreter` and `nilstd/`.
 The default is `.execute/djinn-runtime/nil-sdk/bin`. The kit includes Djinn.
 The NIL toolchain is a separate installation.
@@ -101,6 +104,10 @@ idle device and two pinned reservations in a common parent window. It
 checks independent hardware and resource readback and can restore a known
 partial assignment. Uncertain ownership, unsuccessful recovery or a lost
 final result keeps both reservations fenced.
+
+Use the package or the component build scripts for both aperture objects.
+A direct NIL assembler build can require XMM registers. The scalar checks
+also belong on the final guest link.
 
 The [private callback contract](code/host/resize.h) is for a future kernel
 owner. The standalone build command is `./scripts/resize-policy.sh build

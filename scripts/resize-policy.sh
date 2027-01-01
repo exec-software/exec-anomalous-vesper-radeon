@@ -15,15 +15,16 @@ sdk=${NIL_SDK:-"$root/.execute/djinn-runtime/nil-sdk/bin"}
 src=$root/code/vesper/radeon
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-resize.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
+source "$root/scripts/radeon-scalar.sh"
 compile() {
     "$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o "$work/$1.nil" \
         "$src/resize_$1.ny" "$src/resize.ny" "$src/rebar.ny" "$src.ny"
-    "$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
-        -o "$work/$1.o" "$work/$1.nil"
+    radeon_scalar_build "$sdk" "$work/$1"
 }
 compile entry
 objcopy --redefine-sym __ny_entry=exec_anomalous_vesper_radeon_resize_entry \
     "$work/entry.o" "$work/resize.o"
+radeon_scalar_check "$work/resize.o"
 nm -g --format=posix "$work/resize.o" | awk '{print $1, $2}' | sort >"$work/symbols"
 diff -u - "$work/symbols" <<'SYMBOLS'
 exec_anomalous_vesper_radeon_resize_entry T
@@ -42,8 +43,17 @@ if [[ $1 == build ]]; then
     exit 0
 fi
 compile smoke
+radeon_scalar_check "$work/smoke.o"
+radeon_scalar_controls "$work"
 "$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$work/smoke.nil"
-cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie "$root/code/host/resize_test.c" \
-    "$work/resize.o" "$work/smoke.o" "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/smoke"
+objcopy --redefine-sym __ny_entry=exec_anomalous_vesper_radeon_resize_entry \
+    "$work/entry.host.o" "$work/resize.host.o"
 ulimit -c 0
-"$work/smoke"
+for variant in .host ""; do
+    cc -std=c11 -Wall -Wextra -Werror -O2 -mgeneral-regs-only -mno-red-zone -no-pie "$root/code/host/resize_test.c" \
+        "$work/resize$variant.o" "$work/smoke$variant.o" \
+        "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/smoke"
+    if [[ -z $variant ]]; then radeon_scalar_check "$work/smoke"; fi
+    "$work/smoke"
+done
+echo 'Radeon resize passed direct and scalar entry checks'

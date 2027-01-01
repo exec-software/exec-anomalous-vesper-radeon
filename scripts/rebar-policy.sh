@@ -14,17 +14,18 @@ sdk=${NIL_SDK:-"$root/.execute/djinn-runtime/nil-sdk/bin"}
 src=$root/code/vesper/radeon
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-rebar.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
+source "$root/scripts/radeon-scalar.sh"
 compile() {
     "$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o "$work/$1.nil" \
         "$src/rebar_$1.ny" "$src/rebar.ny" "$src.ny"
-    "$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
-        -o "$work/$1.o" "$work/$1.nil"
+    radeon_scalar_build "$sdk" "$work/$1"
 }
 
 compile entry
 # Give this policy a distinct symbol so a consumer can link it beside SDMA.
 objcopy --redefine-sym __ny_entry=exec_anomalous_vesper_radeon_rebar_entry \
     "$work/entry.o" "$work/rebar.o"
+radeon_scalar_check "$work/rebar.o"
 nm -g --format=posix "$work/rebar.o" | awk '{print $1, $2}' | sort >"$work/symbols"
 diff -u - "$work/symbols" <<'SYMBOLS'
 exec_anomalous_vesper_radeon_rebar_entry T
@@ -42,9 +43,10 @@ if [[ $1 == build ]]; then
     exit 0
 fi
 compile smoke
+radeon_scalar_check "$work/smoke.o"
+radeon_scalar_controls "$work"
 "$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$work/smoke.nil"
-cc -std=c11 -Wall -Wextra -Werror -O2 -no-pie -x c - -x none "$work/rebar.o" \
-    "$work/smoke.o" "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/smoke" <<'C'
+cat > "$work/fixture.c" <<'C'
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,5 +91,14 @@ int main(void) {
     return 0;
 }
 C
-"$work/smoke"
-echo 'Radeon Resizable BAR policy and freestanding entry passed'
+objcopy --redefine-sym __ny_entry=exec_anomalous_vesper_radeon_rebar_entry \
+    "$work/entry.host.o" "$work/rebar.host.o"
+ulimit -c 0
+for variant in .host ""; do
+    cc -std=c11 -Wall -Wextra -Werror -O2 -mgeneral-regs-only -mno-red-zone -no-pie "$work/fixture.c" \
+        "$work/rebar$variant.o" "$work/smoke$variant.o" \
+        "$sdk/nillib/native/libnilruntime_freestanding.a" -o "$work/smoke"
+    if [[ -z $variant ]]; then radeon_scalar_check "$work/smoke"; fi
+    "$work/smoke"
+done
+echo 'Radeon rebar passed direct and scalar entry checks'
