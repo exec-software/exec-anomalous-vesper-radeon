@@ -168,6 +168,14 @@ extern "C" fn exec_anomalous_vessel_workspace_ember_tide(phase: i64, light: i64)
     push(primitive::ember_tide(phase, light))
 }
 #[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_ember_tide_palette(
+    phase: i64,
+    light: i64,
+    palette: i64,
+) -> i64 {
+    push(primitive::ember_tide_palette(phase, light, palette))
+}
+#[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_glyph(
     x: i64,
     y: i64,
