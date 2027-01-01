@@ -45,8 +45,8 @@ def transfer(sequence):
     return [sequence, slot, 1, 0x2fffff, 0, 0x10000000, 0, 0x20000000 + slot * 0x400000, 0, 0]
 
 
-def ember_tide(phase, light):
-    return struct.pack("<4h3sB", phase, light, 0, 0, bytes(3), 4)
+def ember_tide(phase, light, palette=0):
+    return struct.pack("<4h3sB", phase, light, palette, 0, bytes(3), 4)
 
 
 def submit(fd, sequence, records, ops=1, layers=0, blur=0, length=None, packet=None):
@@ -276,14 +276,15 @@ class Queue(unittest.TestCase):
         # visible changes and a repeatable start even if both paths agree.
         with self.online() as (process, fd):
             samples = []
-            for sequence, (phase, light) in enumerate(
-                    [(0, 0), (511, 0), (0, 1), (511, 1), (0, 0)], 1):
-                submit(fd, sequence, ember_tide(phase, light))
+            cases = [(phase, light, palette) for palette in range(3)
+                     for light in (0, 1) for phase in (0, 511)]
+            for sequence, case in enumerate([*cases, cases[0]], 1):
+                submit(fd, sequence, ember_tide(*case))
                 self.await_word(process, fd, 20, sequence)
                 self.assertEqual(os.pread(fd, 4, 24), struct.pack("<I", 1))
                 samples.append(sha256(os.pread(fd, 1024 * 768 * 3, frame)).digest())
-            self.assertEqual(len(set(samples[:4])), 4)
-            self.assertEqual(samples[0], samples[4])
+            self.assertEqual(len(set(samples[:-1])), len(cases))
+            self.assertEqual(samples[0], samples[-1])
 
     def test_rgb_word_boundaries(self):
         # Each four-pixel group crosses three queue words. Give each pixel
@@ -333,6 +334,9 @@ class Queue(unittest.TestCase):
                 ("tag", 1, rectangle[:-1] + b"\x7f", {}),
                 ("tide-phase", 1, ember_tide(512, 0), {}),
                 ("tide-theme", 1, ember_tide(0, 2), {}),
+                ("tide-negative-palette", 1, ember_tide(0, 0, -1), {}),
+                ("tide-unknown-palette", 1, ember_tide(0, 0, 3), {}),
+                ("tide-reserved", 1, tide[:6] + b"\x01" + tide[7:], {}),
                 ("tide-colour", 1, tide[:8] + colour + tide[11:], {}),
                 ("tide-layer", 1, group + tide, {"layers": 1}),
                 ("tide-late", 1, rectangle + tide, {"ops": 2}),

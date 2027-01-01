@@ -89,7 +89,7 @@ impl packet {
                 [x - rx + 1, y - ry + 1, x + rx, y + ry]
             }
             // Vignette and Ember tide each cover the full target. The latter
-            // carries its phase and light theme flag in pos.xy.
+            // carries its phase, light theme flag and palette in pos.xyz.
             3 | 4 => [0, 0, width as i32, height as i32],
             32..=126 => {
                 let size = end;

@@ -94,10 +94,12 @@ Only use trusted builds. Linux owns the GPU and monitor throughout.
 Press **Q** on the desk to exit.
 
 Press **C**, select **Ember tide**, press **Enter**, then **Esc**.
-**M** toggles motion and **T** switches between light and dark. Oculus
-supplies the phase so the CPU can replay the same pattern if a queue
-retires. The renderer accepts only the built-in effect through this
-command. Use the matching workspace service and Oculus revisions.
+**M** toggles motion and **T** switches between light and dark. The
+[three palettes](docs/adr/0020-select-ember-tide-colours-in-the-paint-pass.md)
+are **Copper**, **Lagoon** and **Iris**. Older Ember tide scenes use
+Copper. Oculus supplies the phase, theme and palette so the CPU can
+replay the same pattern if a queue retires. This command selects a
+built-in effect. Use the matching workspace service and Oculus revisions.
 
 The checks compare every rendered pixel with the guest CPU rasterizer.
 Use an empty existing directory in `ANOMALOUS_RADEON_CAPTURE` to retain

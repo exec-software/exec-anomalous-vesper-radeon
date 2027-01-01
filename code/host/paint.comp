@@ -141,7 +141,7 @@ uint paint_corner_coverage(ivec2 p, ivec4 pos, int radius) {
 }
 
 // Ember tide matches the signed integer reference in uniscreen_tide.rs.
-// The sealed record supplies a phase and a palette, never shader source.
+// The sealed record supplies phase, theme and palette, never shader source.
 int paint_tide_wave(int angle) {
     int t = angle & 4095;
     int value = (t * (4096 - t)) >> 10;
@@ -162,7 +162,7 @@ int paint_tide_silk(int distance, int twist) {
     return ((light * (112 + filament)) >> 8) + (paint_tide_bloom(distance * 12) >> 2);
 }
 
-uvec3 paint_ember_tide(ivec2 p, ivec2 settings) {
+uvec3 paint_ember_tide(ivec2 p, ivec3 settings) {
     int x = p.x;
     int y = p.y;
     int t = settings.x * 16;
@@ -178,7 +178,28 @@ uvec3 paint_ember_tide(ivec2 p, ivec2 settings) {
     int cool = paint_tide_bloom((u + swirl) >> 1);
     int dither = ((x * 171 + y * 231) ^ (x * y * 13)) & 255;
     ivec3 colour;
-    if (settings.y != 0) {
+    bool light = settings.y != 0;
+    if (settings.z == 1) { // Lagoon
+        if (light) {
+            colour = ivec3(222 * 256 - 92 * edge - 21 * glow - 68 * middle,
+                           244 * 256 - 12 * edge - 13 * glow - 39 * middle,
+                           241 * 256 - 25 * edge - 14 * glow + 3 * middle);
+        } else {
+            colour = ivec3(9 * 256 + 12 * edge + 33 * middle + 12 * cool,
+                           21 * 256 + 154 * edge + 23 * glow + 60 * middle + 6 * cool,
+                           34 * 256 + 136 * edge + 33 * glow + 123 * middle + 15 * cool);
+        }
+    } else if (settings.z == 2) { // Iris
+        if (light) {
+            colour = ivec3(245 * 256 - 36 * edge - 10 * glow + 8 * middle,
+                           232 * 256 - 82 * edge - 22 * glow - 57 * middle,
+                           248 * 256 + 5 * edge - 9 * glow - 50 * middle);
+        } else {
+            colour = ivec3(23 * 256 + 112 * edge + 32 * glow + 156 * middle + 10 * cool,
+                           14 * 256 + 51 * edge + 7 * glow + 48 * middle + 6 * cool,
+                           38 * 256 + 178 * edge + 39 * glow + 53 * middle + 11 * cool);
+        }
+    } else if (light) { // Copper
         colour = ivec3(240 * 256 + 9 * edge - 44 * middle - 24 * cool,
                        234 * 256 - 48 * edge - 23 * glow - 9 * cool,
                        224 * 256 - 59 * edge - 32 * glow + 10 * middle);
@@ -194,7 +215,7 @@ uvec3 paint_primitive(ivec2 p, command op, uvec3 dst) {
     uint tag = op.ink.w;
     if (tag == 2u) return paint_gradient_radial(p, op, dst);
     if (tag == 3u) return paint_gradient_vignette(p, op, dst);
-    if (tag == 4u) return paint_ember_tide(p, op.pos.xy);
+    if (tag == 4u) return paint_ember_tide(p, op.pos.xyz);
     if (tag >= 32u && tag <= 126u) {
         ivec2 d = p - op.pos.xy;
         if (any(lessThan(d, ivec2(0))) || any(greaterThanEqual(d, op.pos.zw))) return dst;
