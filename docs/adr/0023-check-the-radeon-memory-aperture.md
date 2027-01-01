@@ -108,9 +108,10 @@ amdgpu counters. This command never opens a resource mapping.
 
 ## Package checks
 
-The existing Djinn source unit now builds two separately linkable policy
-objects and exercises both policies and the collector without a GPU.
+The Djinn source unit builds separately linkable SDMA, measurement and
+[transaction](0024-retain-both-apertures-through-recovery.md) objects.
+It exercises the policies and the collector without a GPU.
 Repeat the [package recipe](../../readme.md#package-the-driver) after
-extracting the source archive. Compare both objects with their counterparts
+extracting the source archive. Compare all three objects with their counterparts
 in the source checkout and rerun the measurement on the reference system.
 The Linux collector and simulated tests stay outside the freestanding object.

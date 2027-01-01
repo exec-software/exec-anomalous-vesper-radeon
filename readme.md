@@ -35,10 +35,11 @@ djinn="$KIT/.execute/djinn.an"
 
 The [source package](docs/adr/0014-package-the-radeon-source-unit.md)
 lands in `.execute/djinn-void/packages/`. Build produces freestanding
-`radeon-sdma.o` and `radeon-rebar.o` in `.execute/djinn-void/`. Test
-checks both policies, guest commands and Linux observation fixtures without
-a GPU. Repeat build and test in the extracted package using the external
-kit. The checkout also includes an older kit for the audit below.
+`radeon-sdma.o`, `radeon-rebar.o` and `radeon-resize.o` in
+`.execute/djinn-void/`. Test checks the policies, simulated resize owner,
+guest commands and Linux observation fixtures without a GPU. Repeat build
+and test in the extracted package using the external kit. The checkout
+also includes an older kit for the audit below.
 
 ## Run the evidence checks
 
@@ -90,6 +91,21 @@ can evaluate a host size request and ceiling when an independent PCIe
 control readback agrees with the assigned resource. This is a proposed
 size only. Native resizing and display handoff still require exclusive
 device ownership and verified recovery.
+
+## Verify a BAR0 change with a simulated owner
+
+Run `./scripts/resize-policy.sh smoke` to exercise the
+[freestanding transaction](docs/adr/0024-retain-both-apertures-through-recovery.md)
+through a stateful fake PCI owner. The transaction requires a detached,
+idle device and two pinned reservations in a common parent window. It
+checks independent hardware and resource readback and can restore a known
+partial assignment. Uncertain ownership, unsuccessful recovery or a lost
+final result keeps both reservations fenced.
+
+The [private callback contract](code/host/resize.h) is for a future kernel
+owner. The standalone build command is `./scripts/resize-policy.sh build
+/tmp/radeon-resize.o`. The package contains no hardware adapter for changing
+the live GPU. All Linux aperture checks remain read-only.
 
 ## Render Uniscreen on Linux
 
