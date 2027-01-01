@@ -1,0 +1,78 @@
+# ADR 0023 — Check the Radeon memory aperture
+
+Proposed for the reference 8060S on 2027-01-01.
+
+## Problem
+
+The existing [PCI observation](0006-vesper-discovery.md) identifies the
+board. The supported sizes of a Resizable BAR, its programmed size, the
+resource assigned by the platform and the memory currently visible through
+it are separate observations. BAR2 can be resizable on the same board.
+Counting its bytes as framebuffer memory would give an incorrect limit.
+
+## Decision
+
+Keep the PCI and resource manager in the host. Give freestanding Ny one
+immutable, current observation without an address or operation handle.
+Only the reference function with memory decode enabled and its 64-bit
+prefetchable BAR0 qualify for this measurement. The host verifies resource
+identity, assignment, alignment and the complete range before reducing the
+observation to a length.
+
+Use the low 28 size bits in the normalized
+[Linux PCI ABI](https://github.com/torvalds/linux/blob/v6.17/Documentation/ABI/testing/sysfs-bus-pci#L437-L466).
+Bit *n* represents 2^(*n* + 20) bytes. Reject wider masks in this version.
+Require an independently assigned length which names an advertised size.
+When available, the programmed encoding must agree. An unavailable control
+readback permits measurement and keeping a sufficient window only.
+
+An optional sizing query preserves the current window or returns the first
+larger supported encoding that fits both request and host ceiling. The
+caller must discard this result when the observation changes. No query
+authorizes a mapping or configuration change.
+
+## Private interface
+
+Import `vesper.radeon` and `vesper.radeon.rebar`. Pass the result of
+`exec_anomalous_vesper_radeon_probe` and words 6 through 10 below to
+`exec_anomalous_vesper_radeon_rebar_measure`. The function
+`exec_anomalous_vesper_radeon_rebar_plan` also takes words 11 and 12.
+
+The standalone x86-64 object exports
+`int32_t exec_anomalous_vesper_radeon_rebar_entry(void)`. It reads each
+signed 64-bit word once through a caller-supplied
+`int64_t exec_anomalous_vesper_radeon_rebar_input(int64_t index)`.
+The caller owns the immutable snapshot and serializes calls through the
+matching freestanding NIL runtime.
+
+| Word | Value |
+| --- | --- |
+| 0–5 | PCI identity, command, class and revision, header, subsystem, observation state from ADR 0006 |
+| 6 | BAR index, zero |
+| 7 | Normalized size mask |
+| 8 | Programmed encoding, or −1 if unknown |
+| 9 | Independently assigned resource length in bytes |
+| 10 | One for a verified 64-bit prefetchable memory BAR |
+| 11–12 | Required bytes and host ceiling in bytes, both zero for measurement |
+
+Results 0 through 27 are encodings, including zero for 1 MiB. Negative
+values identify a different device (−1), wrong resource (−2), invalid
+mask (−3), invalid assignment (−4), conflicting control (−5), invalid
+request (−6), no fit (−7) or missing independent readback for growth (−8).
+
+## Tradeoffs
+
+This policy cannot infer bridge space or display ownership. It deliberately
+refuses to shrink an active resource. Live reconfiguration requires an
+exclusive, revocable lease, quiesced display and DMA, reserved bridge
+windows, verified readback and rollback on a dedicated platform. Preserve
+the inherited display until those gates pass.
+
+## Verification
+
+Run `./scripts/rebar-policy.sh smoke` with the SDK from the
+[readme](../../readme.md). The strict VM and freestanding native test walk
+all 28 encodings. The native fixture also links the production entry beside
+another Ny object, checks its complete input shape and exercises a changed
+control, unavailable readback, failed board identity and disabled decode.
+Inspect the symbol allowlist before accepting any new runtime dependency.
