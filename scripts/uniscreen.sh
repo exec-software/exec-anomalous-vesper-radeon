@@ -124,6 +124,8 @@ if [[ $1 != run ]]; then
     cc -std=c11 -Wall -Wextra -Werror -O2 "${cflags[@]}" "$host/input_test.c" \
         "$work/input.o" "${libs[@]}" -o "$work/input-test"
     "$work/input-test"
+    rustc --edition 2024 -Dwarnings --test "$host/canvas.rs" -o "$work/canvas-test"
+    "$work/canvas-test"
 fi
 rustc "${flags[@]}" "$host/main.rs" --extern "raster=$work/libraster.rlib" \
     -Crelocation-model=static -Clink-arg="-Wl,-T,$host/strings.ld" \

@@ -101,6 +101,20 @@ Copper. Oculus supplies the phase, theme and palette so the CPU can
 replay the same pattern if a queue retires. This command selects a
 built-in effect. Use the matching workspace service and Oculus revisions.
 
+To replay a [Canvas profile](docs/adr/0021-replay-an-applied-canvas-profile.md)
+in the linked desktop, pass its decimal word in `ANOMALOUS_RADEON_CANVAS`.
+This example starts on dark Iris at phase 511 with motion paused.
+
+```sh
+ANOMALOUS_RADEON_CANVAS=1128344574 ./djinn run -- uniscreen-radeon-reference
+```
+
+With a valid seed, the linked smoke and reference checks run a focused
+three-frame sequence. They restore the profile, flip the theme and flip
+it back. Leave the variable unset for the full desktop sequence. The
+interactive linked host also accepts a seed. It reports applied changes
+on standard output and retains no preferences on disk.
+
 The checks compare every rendered pixel with the guest CPU rasterizer.
 Use an empty existing directory in `ANOMALOUS_RADEON_CAPTURE` to retain
 the readbacks as PPM files. Compare `cards-stage`, `cards-reverse`,

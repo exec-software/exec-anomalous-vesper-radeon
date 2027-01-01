@@ -65,6 +65,24 @@ pub const steps: &[(&str, i64)] = &[
     ("tide-dark", 16),
 ];
 
+// A seeded check uses T twice, then Q. With no timer events every bit
+// except the theme must survive both presentations, even for a live canvas.
+pub const canvas_steps: &[(&str, i64)] = &[
+    ("canvas-seed", 20),
+    ("canvas-toggle", 20),
+    ("canvas-restore", 16),
+];
+
+pub fn canvas_applied(frame: usize, seed: u32, applied: Option<u32>) {
+    let expected = match frame {
+        1 => None,
+        2 => Some(seed ^ 0x8000),
+        3 => Some(seed),
+        _ => unreachable!(),
+    };
+    assert_eq!(applied, expected, "Canvas profile on frame {frame}");
+}
+
 pub fn fixtures(s: &mut session) {
     s.render("empty");
     for (palette, prefix) in [(0, "tide"), (1, "lagoon"), (2, "iris")] {
