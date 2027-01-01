@@ -109,7 +109,7 @@ This example starts on dark Iris at phase 511 with motion paused.
 ANOMALOUS_RADEON_CANVAS=1128344574 ./djinn run -- uniscreen-radeon-reference
 ```
 
-With a valid seed, the linked smoke and reference checks run a focused
+With only a Canvas seed, the linked smoke and reference checks run a focused
 three-frame sequence. They restore the profile, flip the theme and flip
 it back. Leave the variable unset for the full desktop sequence. The
 interactive linked host also accepts a seed. It reports applied changes
@@ -124,6 +124,27 @@ run `LIBGL_ALWAYS_SOFTWARE=1 ./djinn run -- uniscreen-radeon-smoke`.
 It must fail instead of reporting hardware success.
 [ADR 0008](docs/adr/0008-render-uniscreen-on-a-hosted-radeon.md) describes
 the host boundary and command encoding.
+
+### Replay a saved arrangement
+
+The [linked host](docs/adr/0022-replay-both-uniscreen-desks.md) can also
+restore both desks. Pass the four decimal words from a
+`workspace.desks_applied` record, in order, with commas between them.
+The example opens four cards at different sizes and positions.
+
+```sh
+desks=4804406534186,378346330664,156622760586355,434234372603
+ANOMALOUS_RADEON_DESKS="$desks" ./djinn run -- uniscreen-radeon-reference
+ANOMALOUS_RADEON_DESKS="$desks" ./djinn run -- uniscreen-radeon-smoke
+```
+
+The check switches to Input, presses **Shift+Right**, undoes the edit
+and returns to Workspace. It compares all five frames and checks the
+free card rectangles and their stacking order. For this example,
+frames three and four are the only edits. The same variable works with
+`uniscreen-radeon-run` for interactive use. A valid desk seed selects
+this five-frame check even when a Canvas seed is present. Leave both
+variables unset for the full desktop check.
 
 ## Render a booted Uniscreen guest
 

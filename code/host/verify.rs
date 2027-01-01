@@ -83,6 +83,74 @@ pub fn canvas_applied(frame: usize, seed: u32, applied: Option<u32>) {
     assert_eq!(applied, expected, "Canvas profile on frame {frame}");
 }
 
+// Visit both desks, grow the selected Input card with Shift+Right, undo
+// with Ctrl+Z, then switch back. A constrained card may already be at its limit.
+pub const desks_steps: &[(&str, i64)] = &[
+    ("desks-workspace", 15),
+    ("desks-input", 256 + 205),
+    ("desks-resize", 512 + 44),
+    ("desks-undo", 15),
+    ("desks-return", 16),
+];
+
+fn free(snapshot: i64) -> bool {
+    (snapshot >> 44) & 3 == 0 || snapshot & (1 << 46) != 0
+}
+
+fn bounds(word: i64) -> [u16; 4] {
+    let x = (word & 1023) as u16;
+    let y = ((word >> 10) & 1023) as u16;
+    let w = ((word >> 20) & 1023) as u16;
+    let h = ((word >> 30) & 1023) as u16;
+    [x, y, x + w, y + h]
+}
+
+pub fn desks_frame(s: &session, seed: [i64; 4]) {
+    let mut resized = seed;
+    let left = seed[2];
+    if free(left) {
+        let card = 2 + ((left >> 47) & 1) as usize;
+        let right = bounds(seed[card])[2];
+        resized[card] += i64::from((1016 - right).min(10)) << 20;
+    } else if (left >> 44) & 3 == 1 {
+        resized[2] += (757 - (left >> 48)).min(10) << 48;
+    }
+    let frame = s.frame + 1;
+    let expected = match frame {
+        3 if resized != seed => Some(resized),
+        4 if resized != seed => Some(seed),
+        _ => None,
+    };
+    assert_eq!(s.desks_pending, expected, "desk edit on frame {frame}");
+    assert_eq!(s.canvas_pending, None, "unexpected Canvas edit");
+
+    // A GPU and CPU drawing the same default rectangles would still match.
+    // Independently check the restored layers in back-to-front order.
+    let words = if frame == 3 { resized } else { seed };
+    let start = if (2..=4).contains(&frame) { 2 } else { 0 };
+    if !free(words[start]) {
+        return;
+    }
+    let front = ((words[start] >> 47) & 1) as usize;
+    let mut cards = Vec::new();
+    let mut last_group = None;
+    s.layers
+        .visit(&s.operations, |group, rect, opacity, _, _, _| {
+            if opacity == 234 && last_group != Some(group) {
+                cards.push(rect);
+                last_group = Some(group);
+            }
+        });
+    assert_eq!(
+        cards,
+        [
+            bounds(words[start + 1 - front]),
+            bounds(words[start + front])
+        ],
+        "free cards on frame {frame}"
+    );
+}
+
 pub fn fixtures(s: &mut session) {
     s.render("empty");
     for (palette, prefix) in [(0, "tide"), (1, "lagoon"), (2, "iris")] {
