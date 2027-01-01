@@ -6,6 +6,7 @@
 module vesper.radeon.host_evidence
 
 import vesper.radeon
+import vesper.radeon.rebar
 
 import nil.std.core
 import nil.std.io
@@ -112,13 +113,52 @@ fn exec_anomalous_vesper_radeon_host_refuse(reason: text) -> i32
   return 1
 end fn
 
+# Linux's resource0_resize attribute supplies a bitmap, never the current
+# control field. Only the low 28 bits of this 16-digit string are accepted.
+fn exec_anomalous_vesper_radeon_host_sizes(value: text) -> i64
+  if value.len() != 16 then return 0 end if
+  if substring(value, 0, 9) != "000000000" then return 0 end if
+  let mut i: i64 = 9
+  while i < 16
+    let c = byte_at(value, i)
+    if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) then return 0 end if
+    i = i + 1
+  end while
+  return exec_anomalous_vesper_radeon_host_decode(value, 8)
+end fn
+
+fn exec_anomalous_vesper_radeon_host_bytes(value: text) -> i64
+  if value.len() == 0 or value.len() > 19 then return 0 end if
+  let count = Convert.try_to_i64(value).unwrap_or(0)
+  if count <= 0 then return 0 end if
+  if Convert.i64_to_text(count) != value then return 0 end if
+  return count
+end fn
+
+fn exec_anomalous_vesper_radeon_host_aperture(device: i64, start: i64) -> i32
+  let sizes = exec_anomalous_vesper_radeon_host_sizes(arg(start))
+  let assigned = exec_anomalous_vesper_radeon_host_bytes(arg(start + 1))
+  let total = exec_anomalous_vesper_radeon_host_bytes(arg(start + 2))
+  let visible = exec_anomalous_vesper_radeon_host_bytes(arg(start + 3))
+  # The adapter checks both BAR0 halves and resource flags in each sample.
+  let size_code = exec_anomalous_vesper_radeon_rebar_measure(device, 0, sizes, -1, assigned, 1)
+  if size_code < 0 then return exec_anomalous_vesper_radeon_host_refuse("invalid or unavailable BAR0 assignment") end if
+  if visible <= 0 or visible > total or visible > assigned then
+    return exec_anomalous_vesper_radeon_host_refuse("inconsistent visible memory")
+  end if
+  println("{\"schema\":1,\"event\":\"vesper.radeon.aperture\",\"bar\":0,\"supported_sizes\":" + Convert.i64_to_text(sizes) +
+    ",\"assigned_bytes\":" + Convert.i64_to_text(assigned) + ",\"programmed_encoding\":-1,\"vram_bytes\":" +
+    Convert.i64_to_text(total) + ",\"visible_bytes\":" + Convert.i64_to_text(visible) + ",\"measured\":true,\"qualified\":false}")
+  return 0
+end fn
+
 pub fn exec_anomalous_vesper_radeon_host_run() -> i32
   let action = try_arg(0).unwrap_or("")
   if action == "smoke" then
     exec_anomalous_vesper_radeon_host_smoke()
     return 0
   end if
-  if action != "probe" and action != "pci-words" then return exec_anomalous_vesper_radeon_host_refuse("unknown operation") end if
+  if action != "probe" and action != "pci-words" and action != "rebar" then return exec_anomalous_vesper_radeon_host_refuse("unknown operation") end if
   if (arg_count() - 1) % 9 != 0 or arg_count() > 145 then return exec_anomalous_vesper_radeon_host_refuse("incomplete controller observation") end if
   let mut selected: i64 = 0
   let mut i: i64 = 1
@@ -134,6 +174,7 @@ pub fn exec_anomalous_vesper_radeon_host_run() -> i32
   if not exec_anomalous_vesper_radeon_host_five_words(words) then return exec_anomalous_vesper_radeon_host_refuse("malformed PCI observation") end if
   let result = exec_anomalous_vesper_radeon_host_identify(words)
   if result != exec_anomalous_vesper_radeon_reference_device then return exec_anomalous_vesper_radeon_host_refuse(exec_anomalous_vesper_radeon_description(result)) end if
+  if action == "rebar" then return exec_anomalous_vesper_radeon_host_aperture(result, selected + 5) end if
   if action == "pci-words" then
     println(words)
     return 0

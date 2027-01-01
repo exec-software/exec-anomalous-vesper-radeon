@@ -22,8 +22,11 @@ Device discovery alone gives no evidence of rendering or display ownership.
 
 Use an external [Execute starter kit](https://github.com/exec-software/exec/blob/925ae6aa0307f48cfb05fc502fb34730ae0de5f4/docs/projects.md)
 with project-unit support. Set `KIT` to its absolute path and `NIL_SDK`
-to a compatible SDK. Run in the Git checkout with the source files and
-manifest staged or committed.
+to a compatible SDK. Install GNU binutils. SDKs without the
+`nilassembler --general-regs-only` option also require `clang-18` for the
+[scalar aperture objects](docs/adr/0028-select-the-nil-scalar-assembler-profile.md).
+Run in the Git checkout with the source files and manifest staged or
+committed.
 
 ```sh
 djinn="$KIT/.execute/djinn.an"
@@ -34,14 +37,17 @@ djinn="$KIT/.execute/djinn.an"
 ```
 
 The [source package](docs/adr/0014-package-the-radeon-source-unit.md)
-lands in `.execute/djinn-void/packages/`. Build produces the freestanding
-SDMA policy object. Test checks the policy and guest commands without a
-GPU. Repeat build and test in the extracted package using the external
-kit. The checkout also includes an older kit for the audit below.
+lands in `.execute/djinn-void/packages/`. Build produces freestanding
+`radeon-sdma.o`, `radeon-rebar.o` and `radeon-resize.o` in
+`.execute/djinn-void/`. Test checks the policies, simulated resize owner,
+guest commands and Linux observation fixtures without a GPU. Repeat build
+and test in the extracted package using the external kit. The checkout
+also includes an older kit for the audit below.
 
 ## Run the evidence checks
 
-Use x86-64 Linux, Bash, GNU coreutils, awk and a NIL SDK. Set `NIL_SDK` to
+Use x86-64 Linux, Bash, GNU coreutils, awk, binutils, a C11 compiler,
+Clang 18 and a NIL SDK. Set `NIL_SDK` to
 the directory containing `nilcompiler`, `nilinterpreter` and `nilstd/`.
 The default is `.execute/djinn-runtime/nil-sdk/bin`. The kit includes Djinn.
 The NIL toolchain is a separate installation.
@@ -70,6 +76,47 @@ GC 11.5.1 and DMU 3.5.1 and checks the PCI identity through the same Ny
 classifier as the guest. The first mode listed for an enabled eDP panel
 gives a size estimate only. The second command prints five PCI words for
 local replay. Keep host reports and captures out of source control.
+
+## Check the Radeon memory aperture
+
+Run `./scripts/amd-display.sh rebar` on the reference x86-64 Linux host.
+The collector double-checks the live BAR0 assignment, the supported size
+bitmap, total VRAM and CPU-visible VRAM. Success emits one
+[measurement event](docs/adr/0025-check-the-radeon-memory-aperture.md#linux-observation).
+A failed or inconsistent observation exits nonzero without an event.
+A smaller BAR2 contributes no framebuffer bytes. Linux retains the device
+throughout. The collector never writes PCI configuration or sysfs.
+
+With `NIL_SDK` set, `./scripts/rebar-policy.sh smoke` exercises the Ny
+decision in the strict VM and a freestanding native fixture. To build the
+standalone object, run `./scripts/rebar-policy.sh build /tmp/radeon-rebar.o`.
+The [private interface](docs/adr/0025-check-the-radeon-memory-aperture.md#private-interface)
+can evaluate a host size request and ceiling when an independent PCIe
+control readback agrees with the assigned resource. This is a proposed
+size only. Native resizing and display handoff still require exclusive
+device ownership and verified recovery.
+
+## Verify a BAR0 change with a simulated owner
+
+Run `./scripts/resize-policy.sh smoke` to exercise the
+[freestanding transaction](docs/adr/0026-retain-both-apertures-through-recovery.md)
+through a stateful fake PCI owner. The transaction requires a detached,
+idle device and two pinned reservations in a common parent window. It
+checks independent hardware and resource readback and can restore a known
+partial assignment. Uncertain ownership, unsuccessful recovery or a lost
+final result keeps both reservations fenced.
+
+Use the package or the component build scripts for both aperture objects.
+The scripts select the scalar NIL assembler option when available and
+retain the older LLVM IR and Clang 18 path for earlier SDKs. A failed
+scalar assembly stops the build. Test the selection with
+`./scripts/radeon-scalar-test.sh`. Both paths inspect the generated
+instructions. Apply the same check to the final guest link.
+
+The [private callback contract](code/host/resize.h) is for a future kernel
+owner. The standalone build command is `./scripts/resize-policy.sh build
+/tmp/radeon-resize.o`. The package contains no hardware adapter for changing
+the live GPU. All Linux aperture checks remain read-only.
 
 ## Render Uniscreen on Linux
 
