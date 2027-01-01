@@ -6,6 +6,7 @@
 //! hosted transport enters the guest image.
 #![allow(non_camel_case_types, non_upper_case_globals)]
 mod canvas;
+mod desks;
 mod renderer;
 mod scene;
 mod verify;
@@ -27,6 +28,9 @@ struct session {
     frame: usize,
     canvas_seed: u32,
     canvas_pending: Option<u32>,
+    desks_seed: Option<[i64; 4]>,
+    desks_pending: Option<[i64; 4]>,
+    desks_applied: Option<[i64; 4]>,
     operations: Vec<primitive>,
     layers: composition,
     packet: scene::packet,
@@ -35,7 +39,9 @@ struct session {
 
 impl session {
     fn steps(&self) -> &'static [(&'static str, i64)] {
-        if self.canvas_seed == 0 {
+        if self.desks_seed.is_some() {
+            verify::desks_steps
+        } else if self.canvas_seed == 0 {
             verify::steps
         } else {
             verify::canvas_steps
@@ -106,10 +112,11 @@ extern "C" fn exec_anomalous_vessel_workspace_byte(text: *const u8, index: i64) 
 
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
-    // No emulated PCI or EDID facts. Both private slots are separate.
+    // The linked host has no PCI, EDID or guest queue observations.
     match index {
         11 => with_session(|s| i64::from(s.canvas_seed)),
         12 => with_session(|s| i64::from(s.backend)),
+        14..=17 => with_session(|s| s.desks_seed.map_or(0, |words| words[index as usize - 14])),
         _ => 0,
     }
 }
@@ -121,6 +128,22 @@ extern "C" fn exec_anomalous_vessel_workspace_canvas_profile(profile: i64) -> i6
     };
     with_session(|s| {
         s.canvas_pending = Some(word);
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_desks_profile(
+    first: i64,
+    first_right: i64,
+    second: i64,
+    second_right: i64,
+) -> i64 {
+    let Some(words) = desks::profile([first, first_right, second, second_right]) else {
+        return 0;
+    };
+    with_session(|s| {
+        s.desks_pending = Some(words);
         1
     })
 }
@@ -232,16 +255,31 @@ extern "C" fn exec_anomalous_vessel_workspace_blur() -> i64 {
 extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
     with_session(|s| {
         let name = if s.check { s.steps()[s.frame].0 } else { "" };
+        if s.check
+            && let Some(seed) = s.desks_seed
+        {
+            verify::desks_frame(s, seed);
+        }
         s.render(name);
         s.frame += 1;
         let applied = s.canvas_pending.take();
-        if s.check && s.canvas_seed != 0 {
+        if s.check && s.canvas_seed != 0 && s.desks_seed.is_none() {
             verify::canvas_applied(s.frame, s.canvas_seed, applied);
         }
         if let Some(profile) = applied {
             let sequence = s.frame;
             println!(
                 r#"{{"schema":1,"event":"workspace.canvas_applied","level":"info","sequence":{sequence},"profile":{profile}}}"#
+            );
+        }
+        if let Some(words) = s.desks_pending.take()
+            && Some(words) != s.desks_applied
+        {
+            s.desks_applied = Some(words);
+            let sequence = s.frame;
+            let [a, b, c, d] = words;
+            println!(
+                r#"{{"schema":1,"event":"workspace.desks_applied","level":"info","sequence":{sequence},"desks":[{a},{b},{c},{d}]}}"#
             );
         }
         0
@@ -295,12 +333,16 @@ fn main() {
         eprintln!("Missing Ny literal pool");
         finish(1);
     }
+    let desks_seed = desks::seed(std::env::var("ANOMALOUS_RADEON_DESKS").ok().as_deref());
     let mut current = session {
         backend,
         check,
         frame: 0,
         canvas_seed: canvas::seed(std::env::var("ANOMALOUS_RADEON_CANVAS").ok().as_deref()),
         canvas_pending: None,
+        desks_seed,
+        desks_pending: None,
+        desks_applied: desks_seed,
         operations: Vec::with_capacity(capacity),
         layers: composition::new(),
         packet: scene::packet::default(),
@@ -321,6 +363,7 @@ fn main() {
         let current = active.take().unwrap();
         assert_eq!(current.frame, current.steps().len());
         assert_eq!(current.canvas_pending, None);
+        assert_eq!(current.desks_pending, None);
         assert_eq!(status, 0);
         println!("Uniscreen matched all {} guest frames", current.frame);
     }
