@@ -18,6 +18,7 @@ case "$1" in
         mv -- "$stage/radeon-sdma.o" "$stage/radeon-rebar.o" "$stage/radeon-resize.o" "$output/"
         ;;
     test)
+        ./scripts/radeon-scalar-test.sh
         ./scripts/sdma-policy.sh smoke
         ./scripts/rebar-policy.sh smoke
         ./scripts/resize-policy.sh smoke

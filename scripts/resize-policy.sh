@@ -16,10 +16,12 @@ src=$root/code/vesper/radeon
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-resize.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 source "$root/scripts/radeon-scalar.sh"
+profile=$(radeon_scalar_profile "$sdk")
+mode=$1
 compile() {
     "$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o "$work/$1.nil" \
         "$src/resize_$1.ny" "$src/resize.ny" "$src/rebar.ny" "$src.ny"
-    radeon_scalar_build "$sdk" "$work/$1"
+    radeon_scalar_build "$sdk" "$work/$1" "$profile" "$mode"
 }
 compile entry
 objcopy --redefine-sym __ny_entry=exec_anomalous_vesper_radeon_resize_entry \

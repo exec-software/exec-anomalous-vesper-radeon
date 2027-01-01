@@ -70,10 +70,11 @@ See [ADR 0006](adr/0006-vesper-discovery.md) and the
 
 ## SDK compatibility
 
-The [aperture builds](adr/0025-build-scalar-radeon-aperture-objects.md)
-use Clang 18 on SDK-generated LLVM IR to keep wide integer calls scalar.
-The direct assembler can use XMM registers for these calls. Keep the final
-instruction checks when qualifying any new toolchain.
+The [aperture builds](adr/0026-select-the-nil-scalar-assembler-profile.md)
+use the NIL assembler's general-registers-only profile when available.
+Older SDKs still use Clang 18 on generated LLVM IR. Keep the independent
+instruction checks and qualify each exact object and runtime pair at
+the final guest link.
 
 The pinned freestanding SDK can build the packet policy today. Compiling
 Ny logical expressions also exposed a missing checked Boolean helper.

@@ -15,10 +15,12 @@ src=$root/code/vesper/radeon
 work=$(mktemp -d "${TMPDIR:-/tmp}/vesper-rebar.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 source "$root/scripts/radeon-scalar.sh"
+profile=$(radeon_scalar_profile "$sdk")
+mode=$1
 compile() {
     "$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o "$work/$1.nil" \
         "$src/rebar_$1.ny" "$src/rebar.ny" "$src.ny"
-    radeon_scalar_build "$sdk" "$work/$1"
+    radeon_scalar_build "$sdk" "$work/$1" "$profile" "$mode"
 }
 
 compile entry
