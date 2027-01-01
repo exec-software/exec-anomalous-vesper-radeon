@@ -1,7 +1,7 @@
-# ADR 0026 — Select the NIL scalar assembler profile
+# ADR 0028 — Select the NIL scalar assembler profile
 
 Proposed for x86-64 on 2027-01-01. Extends
-[the scalar aperture check](0025-build-scalar-radeon-aperture-objects.md).
+[the scalar aperture check](0027-build-scalar-radeon-aperture-objects.md).
 
 ## Problem
 
@@ -24,7 +24,7 @@ native smoke fixture.
   Any failure ends the build. A production build emits only the scalar
   object. The smoke test also emits an unrestricted host comparison.
 - An older assembler without the scalar option must list `--emit-llvm`.
-  Keep the exact Clang 18 invocation from ADR 0025 for those SDKs. A
+  Keep the exact Clang 18 invocation from ADR 0027 for those SDKs. A
   failed or incomplete capability probe rejects the build.
 
 The [common builder](../../scripts/radeon-scalar.sh) retains the independent
@@ -59,5 +59,5 @@ and x87 controls. Run both policy scripts with `build OUTPUT.o` as well.
 
 For NIL Framework `b2df91e`, compare each resulting object with the
 direct scalar assembler output after the same entry rename. For
-`7666887` and `75d2384`, compare each with its ADR 0025 build under
+`7666887` and `75d2384`, compare each with its ADR 0027 build under
 the same compiler and binutils. These checks run without a GPU.

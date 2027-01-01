@@ -1,6 +1,6 @@
 // Copyright (C) MMVIII - MMXXVII Execute Software.  All rights reserved.
 // SPDX-License-Identifier: MIT
-// ADR 0024. Private, synchronous x86-64 owner interface. This header
+// ADR 0026. Private, synchronous x86-64 owner interface. This header
 // supplies no bus, display or programming implementation.
 #ifndef EXEC_ANOMALOUS_VESPER_RADEON_RESIZE_H
 #define EXEC_ANOMALOUS_VESPER_RADEON_RESIZE_H

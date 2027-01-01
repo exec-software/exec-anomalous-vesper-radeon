@@ -3,12 +3,12 @@
 ## Available
 
 - Freestanding Ny classification of one redacted PCI observation.
-- A [Resizable BAR policy](adr/0023-check-the-radeon-memory-aperture.md)
+- A [Resizable BAR policy](adr/0025-check-the-radeon-memory-aperture.md)
   that checks the assigned BAR0 range against the supported sizes and
   any independent control readback. Linux can report the measured BAR0
   and visible VRAM through a double-sampled, read-only collector.
   A sizing query can suggest growth within a host ceiling.
-- A [freestanding resize transaction](adr/0024-retain-both-apertures-through-recovery.md)
+- A [freestanding resize transaction](adr/0026-retain-both-apertures-through-recovery.md)
   with independently checked readback, rollback and quarantine. The only
   adapter is a simulated owner. Physical changes require a kernel resource
   manager that can fence and reconcile a real device and both reservations.
@@ -70,7 +70,7 @@ See [ADR 0006](adr/0006-vesper-discovery.md) and the
 
 ## SDK compatibility
 
-The [aperture builds](adr/0026-select-the-nil-scalar-assembler-profile.md)
+The [aperture builds](adr/0028-select-the-nil-scalar-assembler-profile.md)
 use the NIL assembler's general-registers-only profile when available.
 Older SDKs still use Clang 18 on generated LLVM IR. Keep the independent
 instruction checks and qualify each exact object and runtime pair at

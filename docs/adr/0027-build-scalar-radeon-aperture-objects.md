@@ -1,4 +1,4 @@
-# ADR 0025 — Build scalar Radeon aperture objects
+# ADR 0027 — Build scalar Radeon aperture objects
 
 Proposed for x86-64 on 2027-01-01.
 

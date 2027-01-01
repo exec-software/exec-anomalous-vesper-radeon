@@ -24,7 +24,7 @@ Use an external [Execute starter kit](https://github.com/exec-software/exec/blob
 with project-unit support. Set `KIT` to its absolute path and `NIL_SDK`
 to a compatible SDK. Install GNU binutils. SDKs without the
 `nilassembler --general-regs-only` option also require `clang-18` for the
-[scalar aperture objects](docs/adr/0026-select-the-nil-scalar-assembler-profile.md).
+[scalar aperture objects](docs/adr/0028-select-the-nil-scalar-assembler-profile.md).
 Run in the Git checkout with the source files and manifest staged or
 committed.
 
@@ -82,7 +82,7 @@ local replay. Keep host reports and captures out of source control.
 Run `./scripts/amd-display.sh rebar` on the reference x86-64 Linux host.
 The collector double-checks the live BAR0 assignment, the supported size
 bitmap, total VRAM and CPU-visible VRAM. Success emits one
-[measurement event](docs/adr/0023-check-the-radeon-memory-aperture.md#linux-observation).
+[measurement event](docs/adr/0025-check-the-radeon-memory-aperture.md#linux-observation).
 A failed or inconsistent observation exits nonzero without an event.
 A smaller BAR2 contributes no framebuffer bytes. Linux retains the device
 throughout. The collector never writes PCI configuration or sysfs.
@@ -90,7 +90,7 @@ throughout. The collector never writes PCI configuration or sysfs.
 With `NIL_SDK` set, `./scripts/rebar-policy.sh smoke` exercises the Ny
 decision in the strict VM and a freestanding native fixture. To build the
 standalone object, run `./scripts/rebar-policy.sh build /tmp/radeon-rebar.o`.
-The [private interface](docs/adr/0023-check-the-radeon-memory-aperture.md#private-interface)
+The [private interface](docs/adr/0025-check-the-radeon-memory-aperture.md#private-interface)
 can evaluate a host size request and ceiling when an independent PCIe
 control readback agrees with the assigned resource. This is a proposed
 size only. Native resizing and display handoff still require exclusive
@@ -99,7 +99,7 @@ device ownership and verified recovery.
 ## Verify a BAR0 change with a simulated owner
 
 Run `./scripts/resize-policy.sh smoke` to exercise the
-[freestanding transaction](docs/adr/0024-retain-both-apertures-through-recovery.md)
+[freestanding transaction](docs/adr/0026-retain-both-apertures-through-recovery.md)
 through a stateful fake PCI owner. The transaction requires a detached,
 idle device and two pinned reservations in a common parent window. It
 checks independent hardware and resource readback and can restore a known
@@ -156,7 +156,7 @@ This example starts on dark Iris at phase 511 with motion paused.
 ANOMALOUS_RADEON_CANVAS=1128344574 ./djinn run -- uniscreen-radeon-reference
 ```
 
-With a valid seed, the linked smoke and reference checks run a focused
+With only a Canvas seed, the linked smoke and reference checks run a focused
 three-frame sequence. They restore the profile, flip the theme and flip
 it back. Leave the variable unset for the full desktop sequence. The
 interactive linked host also accepts a seed. It reports applied changes
@@ -171,6 +171,52 @@ run `LIBGL_ALWAYS_SOFTWARE=1 ./djinn run -- uniscreen-radeon-smoke`.
 It must fail instead of reporting hardware success.
 [ADR 0008](docs/adr/0008-render-uniscreen-on-a-hosted-radeon.md) describes
 the host boundary and command encoding.
+
+### Replay a saved arrangement
+
+The [linked host](docs/adr/0022-replay-both-uniscreen-desks.md) can also
+restore both desks. Pass the four decimal words from a
+`workspace.desks_applied` record, in order, with commas between them.
+The example opens four cards at different sizes and positions.
+
+```sh
+desks=4804406534186,378346330664,156622760586355,434234372603
+ANOMALOUS_RADEON_DESKS="$desks" ./djinn run -- uniscreen-radeon-reference
+ANOMALOUS_RADEON_DESKS="$desks" ./djinn run -- uniscreen-radeon-smoke
+```
+
+The check switches to Input, presses **Shift+Right**, undoes the edit
+and returns to Workspace. It compares all five frames and checks the
+free card rectangles and their stacking order. For this example,
+frames three and four are the only edits. The same variable works with
+`uniscreen-radeon-run` for interactive use. A valid desk seed selects
+this five-frame check even when a Canvas seed is present. Leave both
+variables unset for the full desktop check.
+
+### Inspect the last rendered scene
+
+The linked Session dial can read [scene usage](docs/adr/0024-report-linked-scene-usage.md)
+from the previous completed frame. The two counters measure draw commands
+and explicit compositor layers. Their limits come from Workspace. The dial
+does not sample the graphics processor.
+
+### Replay named Reactor views
+
+The [linked Views adapter](docs/adr/0023-replay-named-reactor-views.md)
+reads 24 decimal words from `ANOMALOUS_RADEON_VIEWS`. To replay a saved
+collection, copy the numbers from a `workspace.views_applied` record
+in order, separated by commas. This example seeds a Workspace child
+named **Zz** and leaves all other slots empty.
+
+```sh
+views=4804406534186,378346330664,1690,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ANOMALOUS_RADEON_VIEWS="$views" ./djinn run -- uniscreen-radeon-run
+```
+
+Press **R**, type `zz` and press **Enter** to recall it. Resizing a card
+changes the live desk. Replacing the saved view publishes the full
+collection after presentation. The linked renderer writes no profile
+files. Booted guests use their own launch records.
 
 ## Render a booted Uniscreen guest
 

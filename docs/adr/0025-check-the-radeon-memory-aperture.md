@@ -1,4 +1,4 @@
-# ADR 0023 — Check the Radeon memory aperture
+# ADR 0025 — Check the Radeon memory aperture
 
 Proposed for the reference 8060S on 2027-01-01.
 
@@ -109,7 +109,7 @@ amdgpu counters. This command never opens a resource mapping.
 ## Package checks
 
 The Djinn source unit builds separately linkable SDMA, measurement and
-[transaction](0024-retain-both-apertures-through-recovery.md) objects.
+[transaction](0026-retain-both-apertures-through-recovery.md) objects.
 It exercises the policies and the collector without a GPU.
 Repeat the [package recipe](../../readme.md#package-the-driver) after
 extracting the source archive. Compare all three objects with their counterparts

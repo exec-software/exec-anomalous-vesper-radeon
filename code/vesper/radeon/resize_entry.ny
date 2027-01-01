@@ -1,6 +1,6 @@
 # Copyright (C) MMVIII - MMXXVII Execute Software.  All rights reserved.
 # SPDX-License-Identifier: MIT
-# ADR 0024. The owner serializes one invocation for the entire binding.
+# ADR 0026. The owner serializes one invocation for the entire binding.
 module vesper.radeon.resize_entry
 
 import vesper.radeon

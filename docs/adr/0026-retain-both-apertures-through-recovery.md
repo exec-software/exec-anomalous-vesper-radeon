@@ -1,10 +1,10 @@
-# ADR 0024 — Retain both apertures through recovery
+# ADR 0026 — Retain both apertures through recovery
 
 Proposed for the private x86-64 Radeon owner contract on 2027-01-01.
 
 ## Problem
 
-A [size proposal](0023-check-the-radeon-memory-aperture.md) does not secure
+A [size proposal](0025-check-the-radeon-memory-aperture.md) does not secure
 a bridge window, disconnect scanout, fence DMA or preserve the old mapping.
 A lost reply can follow a successful write. Reusing either extent before
 reconciling the device and the resource manager can corrupt another owner.
