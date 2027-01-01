@@ -34,14 +34,15 @@ djinn="$KIT/.execute/djinn.an"
 ```
 
 The [source package](docs/adr/0014-package-the-radeon-source-unit.md)
-lands in `.execute/djinn-void/packages/`. Build produces the freestanding
-SDMA policy object. Test checks the policy and guest commands without a
-GPU. Repeat build and test in the extracted package using the external
+lands in `.execute/djinn-void/packages/`. Build produces freestanding
+`radeon-sdma.o` and `radeon-rebar.o` in `.execute/djinn-void/`. Test
+checks both policies, guest commands and Linux observation fixtures without
+a GPU. Repeat build and test in the extracted package using the external
 kit. The checkout also includes an older kit for the audit below.
 
 ## Run the evidence checks
 
-Use x86-64 Linux, Bash, GNU coreutils, awk and a NIL SDK. Set `NIL_SDK` to
+Use x86-64 Linux, Bash, GNU coreutils, awk, binutils, a C11 compiler and a NIL SDK. Set `NIL_SDK` to
 the directory containing `nilcompiler`, `nilinterpreter` and `nilstd/`.
 The default is `.execute/djinn-runtime/nil-sdk/bin`. The kit includes Djinn.
 The NIL toolchain is a separate installation.

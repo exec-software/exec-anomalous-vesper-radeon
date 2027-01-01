@@ -26,13 +26,12 @@ object
       item is "scripts"
     end array
     command is an array
-      item is "./scripts/sdma-policy.sh"
+      item is "./scripts/radeon-unit.sh"
       item is "build"
-      item is ".execute/djinn-void/radeon-sdma.o"
     end array
     test is an array
-      item is "./scripts/sdma-policy.sh"
-      item is "smoke"
+      item is "./scripts/radeon-unit.sh"
+      item is "test"
     end array
     output is "djinn-void"
     install is "djinn-runtime"

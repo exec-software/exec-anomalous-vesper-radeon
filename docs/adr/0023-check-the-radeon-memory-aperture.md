@@ -105,3 +105,12 @@ flags, malformed counts, ambiguity and contradictory VRAM totals. Run
 `./scripts/amd-display.sh rebar` as an ordinary user on the reference
 machine and compare the reported sizes with its resource assignment and
 amdgpu counters. This command never opens a resource mapping.
+
+## Package checks
+
+The existing Djinn source unit now builds two separately linkable policy
+objects and exercises both policies and the collector without a GPU.
+Repeat the [package recipe](../../readme.md#package-the-driver) after
+extracting the source archive. Compare both objects with their counterparts
+in the source checkout and rerun the measurement on the reference system.
+The Linux collector and simulated tests stay outside the freestanding object.
