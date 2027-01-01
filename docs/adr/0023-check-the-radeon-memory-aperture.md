@@ -60,6 +60,27 @@ values identify a different device (−1), wrong resource (−2), invalid
 mask (−3), invalid assignment (−4), conflicting control (−5), invalid
 request (−6), no fit (−7) or missing independent readback for growth (−8).
 
+## Linux observation
+
+The existing Linux collector takes two equal samples of the PCI words,
+both halves of BAR0, the first resource row, the normalized size mask and
+the amdgpu [total and visible VRAM counters](https://github.com/torvalds/linux/blob/v6.17/Documentation/gpu/amdgpu/driver-misc.rst#L50-L70).
+It rechecks the PCI and DRM association and the unharvested IP blocks.
+This x86-64 profile requires an enabled, assigned prefetchable memory
+resource whose natural alignment and base agree with the PCI header.
+It accepts only positive addresses and inclusive ends below 2^63.
+A partial last dword in the 64-byte header is a short read.
+
+On success the adapter prints one JSON line. The schema 1 event
+`vesper.radeon.aperture` provides `bar` (zero), `supported_sizes`
+(the normalized mask), `assigned_bytes`, `programmed_encoding` (−1),
+`vram_bytes`, `visible_bytes`, `measured` (true) and `qualified` (false).
+Visible memory must be positive and fit both the assignment and total.
+The kernel's assigned resource does not independently expose the PCIe
+control register. Addresses, identity words and device handles stay
+outside the event. No sample is a transferable grant or a promise
+that the next sample will match.
+
 ## Tradeoffs
 
 This policy cannot infer bridge space or display ownership. It deliberately
@@ -76,3 +97,11 @@ all 28 encodings. The native fixture also links the production entry beside
 another Ny object, checks its complete input shape and exercises a changed
 control, unavailable readback, failed board identity and disabled decode.
 Inspect the symbol allowlist before accepting any new runtime dependency.
+
+Run `./scripts/amd-display.sh smoke` to check the Linux path with synthetic
+full and partial apertures. Require clean refusals on short PCI headers,
+changed samples, mismatched BAR0 addresses, unavailable masks, incorrect
+flags, malformed counts, ambiguity and contradictory VRAM totals. Run
+`./scripts/amd-display.sh rebar` as an ordinary user on the reference
+machine and compare the reported sizes with its resource assignment and
+amdgpu counters. This command never opens a resource mapping.

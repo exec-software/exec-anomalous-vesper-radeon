@@ -71,6 +71,25 @@ classifier as the guest. The first mode listed for an enabled eDP panel
 gives a size estimate only. The second command prints five PCI words for
 local replay. Keep host reports and captures out of source control.
 
+## Check the Radeon memory aperture
+
+Run `./scripts/amd-display.sh rebar` on the reference x86-64 Linux host.
+The collector double-checks the live BAR0 assignment, the supported size
+bitmap, total VRAM and CPU-visible VRAM. Success emits one
+[measurement event](docs/adr/0023-check-the-radeon-memory-aperture.md#linux-observation).
+A failed or inconsistent observation exits nonzero without an event.
+A smaller BAR2 contributes no framebuffer bytes. Linux retains the device
+throughout. The collector never writes PCI configuration or sysfs.
+
+With `NIL_SDK` set, `./scripts/rebar-policy.sh smoke` exercises the Ny
+decision in the strict VM and a freestanding native fixture. To build the
+standalone object, run `./scripts/rebar-policy.sh build /tmp/radeon-rebar.o`.
+The [private interface](docs/adr/0023-check-the-radeon-memory-aperture.md#private-interface)
+can evaluate a host size request and ceiling when an independent PCIe
+control readback agrees with the assigned resource. This is a proposed
+size only. Native resizing and display handoff still require exclusive
+device ownership and verified recovery.
+
 ## Render Uniscreen on Linux
 
 Use the assembled Anomalous tree with its matching Oculus and workspace

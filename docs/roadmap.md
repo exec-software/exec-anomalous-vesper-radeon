@@ -5,7 +5,9 @@
 - Freestanding Ny classification of one redacted PCI observation.
 - A [Resizable BAR policy](adr/0023-check-the-radeon-memory-aperture.md)
   that checks the assigned BAR0 range against the supported sizes and
-  any independent control readback. A sizing query can suggest growth
+  any independent control readback. Linux can report the measured BAR0
+  and visible VRAM through a double-sampled, read-only collector.
+  A sizing query can suggest growth
   within a host ceiling. Actual resource changes require a quiescent
   device, bridge reservations, verified rollback and hardware tests.
 - A Linux evidence collector and deterministic hardware-independent tests.
