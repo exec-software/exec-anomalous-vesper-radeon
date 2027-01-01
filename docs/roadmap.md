@@ -7,9 +7,11 @@
   that checks the assigned BAR0 range against the supported sizes and
   any independent control readback. Linux can report the measured BAR0
   and visible VRAM through a double-sampled, read-only collector.
-  A sizing query can suggest growth
-  within a host ceiling. Actual resource changes require a quiescent
-  device, bridge reservations, verified rollback and hardware tests.
+  A sizing query can suggest growth within a host ceiling.
+- A [freestanding resize transaction](adr/0024-retain-both-apertures-through-recovery.md)
+  with independently checked readback, rollback and quarantine. The only
+  adapter is a simulated owner. Physical changes require a kernel resource
+  manager that can fence and reconcile a real device and both reservations.
 - A Linux evidence collector and deterministic hardware-independent tests.
 - Separate outcomes for a virtual display, an AMD family match, the
   reference board, disabled memory decode and ambiguous observations.
