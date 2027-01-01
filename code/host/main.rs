@@ -5,6 +5,7 @@
 //! The private imports mirror workspace-service. No graphics library or
 //! hosted transport enters the guest image.
 #![allow(non_camel_case_types, non_upper_case_globals)]
+mod canvas;
 mod renderer;
 mod scene;
 mod verify;
@@ -24,6 +25,8 @@ struct session {
     backend: i32,
     check: bool,
     frame: usize,
+    canvas_seed: u32,
+    canvas_pending: Option<u32>,
     operations: Vec<primitive>,
     layers: composition,
     packet: scene::packet,
@@ -31,6 +34,14 @@ struct session {
 }
 
 impl session {
+    fn steps(&self) -> &'static [(&'static str, i64)] {
+        if self.canvas_seed == 0 {
+            verify::steps
+        } else {
+            verify::canvas_steps
+        }
+    }
+
     fn render(&mut self, name: &str) {
         let packet = &mut self.packet;
         let readback = self.check.then_some(self.pixels.as_mut_slice());
@@ -95,12 +106,23 @@ extern "C" fn exec_anomalous_vessel_workspace_byte(text: *const u8, index: i64) 
 
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
-    // No emulated PCI or EDID facts. The private provider slot is separate.
-    if index == 12 {
-        with_session(|s| i64::from(s.backend))
-    } else {
-        0
+    // No emulated PCI or EDID facts. Both private slots are separate.
+    match index {
+        11 => with_session(|s| i64::from(s.canvas_seed)),
+        12 => with_session(|s| i64::from(s.backend)),
+        _ => 0,
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_canvas_profile(profile: i64) -> i64 {
+    let Some(word) = canvas::profile(profile) else {
+        return 0;
+    };
+    with_session(|s| {
+        s.canvas_pending = Some(word);
+        1
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -209,13 +231,19 @@ extern "C" fn exec_anomalous_vessel_workspace_blur() -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
     with_session(|s| {
-        let name = if s.check {
-            verify::steps[s.frame].0
-        } else {
-            ""
-        };
+        let name = if s.check { s.steps()[s.frame].0 } else { "" };
         s.render(name);
         s.frame += 1;
+        let applied = s.canvas_pending.take();
+        if s.check && s.canvas_seed != 0 {
+            verify::canvas_applied(s.frame, s.canvas_seed, applied);
+        }
+        if let Some(profile) = applied {
+            let sequence = s.frame;
+            println!(
+                r#"{{"schema":1,"event":"workspace.canvas_applied","level":"info","sequence":{sequence},"profile":{profile}}}"#
+            );
+        }
         0
     })
 }
@@ -225,7 +253,7 @@ extern "C" fn exec_anomalous_vessel_workspace_input(wakes: i64) -> i64 {
     assert!((0..=16).contains(&wakes));
     with_session(|s| {
         if s.check {
-            let event = verify::steps[s.frame - 1].1;
+            let event = s.steps()[s.frame - 1].1;
             assert!(
                 event != -2 || wakes > 0,
                 "unexpected idle in blocked desktop"
@@ -271,6 +299,8 @@ fn main() {
         backend,
         check,
         frame: 0,
+        canvas_seed: canvas::seed(std::env::var("ANOMALOUS_RADEON_CANVAS").ok().as_deref()),
+        canvas_pending: None,
         operations: Vec::with_capacity(capacity),
         layers: composition::new(),
         packet: scene::packet::default(),
@@ -289,7 +319,8 @@ fn main() {
     };
     if check {
         let current = active.take().unwrap();
-        assert_eq!(current.frame, verify::steps.len());
+        assert_eq!(current.frame, current.steps().len());
+        assert_eq!(current.canvas_pending, None);
         assert_eq!(status, 0);
         println!("Uniscreen matched all {} guest frames", current.frame);
     }
